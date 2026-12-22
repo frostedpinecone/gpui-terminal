@@ -88,6 +88,12 @@ impl Dimensions for TermDimensions {
     }
 }
 
+#[derive(Clone, Copy)]
+struct GridSnapshot {
+    size: TermDimensions,
+    mode: TermMode,
+}
+
 /// Thread-safe terminal state wrapper.
 ///
 /// This struct wraps alacritty's [`Term`] in an
@@ -126,9 +132,9 @@ pub struct TerminalState {
     /// The underlying alacritty terminal emulator.
     term: Arc<Mutex<Term<GpuiEventProxy>>>,
 
-    // A callback already holds the terminal lock. Keep the last observed
-    // size separately so a nested dimension read never waits for that lock.
-    last_size: Mutex<TermDimensions>,
+    // A callback already holds the terminal lock. Nested getters can read
+    // the snapshot taken on entry without locking the grid again.
+    last_observed: Mutex<GridSnapshot>,
 
     /// VTE parser for converting byte streams into terminal actions.
     parser: Processor,
@@ -180,8 +186,8 @@ impl TerminalState {
         let parser = Processor::new();
 
         Self {
+            last_observed: Mutex::new(GridSnapshot { size: dimensions, mode: *term.mode() }),
             term: Arc::new(Mutex::new(term)),
-            last_size: Mutex::new(dimensions),
             parser,
             event_proxy,
         }
@@ -212,6 +218,7 @@ impl TerminalState {
         let mut term = self.term.lock();
         let mut handler = TerminalHandler { term: &mut term, events: &self.event_proxy };
         self.parser.advance(&mut handler, bytes);
+        self.remember(&term);
     }
 
     /// Resize the terminal to new dimensions.
@@ -247,7 +254,9 @@ impl TerminalState {
     ///
     /// # Returns
     ///
-    /// The current `TermMode` flags.
+    /// The current flags, or the last observed flags while the grid is locked.
+    /// Inside a mutable callback this is the mode at entry. Read `*term.mode()`
+    /// on the borrowed terminal to see changes made during the callback.
     ///
     /// # Examples
     ///
@@ -266,8 +275,7 @@ impl TerminalState {
     /// }
     /// ```
     pub fn mode(&self) -> TermMode {
-        let term = self.term.lock();
-        *term.mode()
+        self.snapshot().mode
     }
 
     /// Execute a function with read access to the terminal.
@@ -303,7 +311,7 @@ impl TerminalState {
         F: FnOnce(&Term<GpuiEventProxy>) -> R,
     {
         let term = self.term.lock();
-        self.remember_size(&term);
+        self.remember(&term);
         f(&term)
     }
 
@@ -342,23 +350,26 @@ impl TerminalState {
         F: FnOnce(&mut Term<GpuiEventProxy>) -> R,
     {
         let mut term = self.term.lock();
-        self.remember_size(&term);
+        self.remember(&term);
         let result = f(&mut term);
-        self.remember_size(&term);
+        self.remember(&term);
         result
     }
 
-    fn remember_size(&self, term: &Term<GpuiEventProxy>) -> TermDimensions {
-        let size = TermDimensions::new(term.columns(), term.screen_lines());
-        *self.last_size.lock() = size;
-        size
+    fn remember(&self, term: &Term<GpuiEventProxy>) -> GridSnapshot {
+        let snapshot = GridSnapshot {
+            size: TermDimensions::new(term.columns(), term.screen_lines()),
+            mode: *term.mode(),
+        };
+        *self.last_observed.lock() = snapshot;
+        snapshot
     }
 
-    fn dimensions(&self) -> TermDimensions {
+    fn snapshot(&self) -> GridSnapshot {
         // The canvas and term_arc() users can resize the grid independently.
         match self.term.try_lock() {
-            Some(term) => self.remember_size(&term),
-            None => *self.last_size.lock(),
+            Some(term) => self.remember(&term),
+            None => *self.last_observed.lock(),
         }
     }
 
@@ -368,7 +379,7 @@ impl TerminalState {
     ///
     /// The current number of columns, or the last observed size while locked.
     pub fn cols(&self) -> usize {
-        self.dimensions().columns
+        self.snapshot().size.columns
     }
 
     /// Get the number of rows in the terminal.
@@ -377,7 +388,7 @@ impl TerminalState {
     ///
     /// The current number of rows, or the last observed size while locked.
     pub fn rows(&self) -> usize {
-        self.dimensions().screen_lines
+        self.snapshot().size.screen_lines
     }
 
     /// Get a cloned reference to the underlying terminal Arc.
@@ -474,6 +485,34 @@ mod tests {
             // Just verify we can get mutable access
             let _grid = term.grid_mut();
         });
+    }
+
+    #[test]
+    fn mode_reads_inside_callbacks_observe_entry_and_return_state() {
+        use alacritty_terminal::vte::ansi::{Handler, NamedPrivateMode};
+        use std::time::Duration;
+
+        let (done, result) = channel();
+        let worker = std::thread::spawn(move || {
+            let (tx, _rx) = channel();
+            let mut state = TerminalState::new(80, 24, GpuiEventProxy::new(tx));
+            assert!(!state.mode().contains(TermMode::APP_CURSOR));
+            state.process_bytes(b"\x1b[?1h");
+            let read = state.with_term(|_| state.mode());
+            let write = state.with_term_mut(|term| {
+                term.unset_private_mode(NamedPrivateMode::CursorKeys.into());
+                state.mode()
+            });
+            let key = gpui::Keystroke::parse("left").unwrap();
+            let after = crate::input::keystroke_to_bytes(&key, state.mode());
+            done.send((read, write, after)).unwrap();
+        });
+        let (read, write, after) = result.recv_timeout(Duration::from_secs(2))
+            .expect("mode getter blocked inside a terminal callback");
+        worker.join().unwrap();
+        assert!(read.contains(TermMode::APP_CURSOR));
+        assert_eq!(write, read);
+        assert_eq!(after, Some(b"\x1b[D".to_vec()));
     }
 
     #[test]
