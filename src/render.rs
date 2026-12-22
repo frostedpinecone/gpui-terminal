@@ -68,7 +68,7 @@ use alacritty_terminal::index::{Column, Line, Point as AlacPoint};
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
-use alacritty_terminal::vte::ansi::Color;
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 use gpui::{
     App, Bounds, Edges, Font, FontFeatures, FontStyle, FontWeight, Hsla, Pixels, Point,
     SharedString, Size, TextRun, UnderlineStyle, Window, px, quad, transparent_black,
@@ -308,11 +308,6 @@ impl TerminalRenderer {
         let mut current_bg: Option<BackgroundRect> = None;
 
         for (col, cell) in cells {
-            // Skip wide character spacers
-            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                continue;
-            }
-
             // Extract cell styling
             let fg_color = self.palette.resolve(cell.fg, colors);
             let bg_color = self.palette.resolve(cell.bg, colors);
@@ -352,6 +347,11 @@ impl TerminalRenderer {
                 });
             }
 
+            // Spacers occupy the background but have no glyph of their own.
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+
             // Handle text runs
             if let Some(ref mut run) = current_run {
                 if run.fg_color == fg_color
@@ -388,6 +388,11 @@ impl TerminalRenderer {
                     italic,
                     underline,
                 });
+            }
+            if let Some(marks) = cell.zerowidth()
+                && let Some(run) = &mut current_run
+            {
+                run.text.extend(marks);
             }
         }
 
@@ -504,6 +509,14 @@ impl TerminalRenderer {
                     }
                     if cell.flags.contains(Flags::HIDDEN) {
                         cell.c = ' ';
+                    }
+                    if cursor.shape == CursorShape::Block && line == cursor.point.line
+                        && (point == cursor.point
+                            || (cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+                                && col_idx == cursor.point.column.0 + 1))
+                    {
+                        cell.fg = Color::Named(NamedColor::Background);
+                        cell.bg = Color::Named(NamedColor::Cursor);
                     }
                     (col_idx, cell)
                 })
@@ -693,7 +706,10 @@ impl TerminalRenderer {
                 };
 
                 // Create text run for this single character
-                let char_str = ch.to_string();
+                let mut char_str = ch.to_string();
+                if let Some(marks) = cell.zerowidth() {
+                    char_str.extend(marks);
+                }
                 let text_run = TextRun {
                     len: char_str.len(),
                     font,
@@ -730,36 +746,36 @@ impl TerminalRenderer {
             }
         }
 
-        // Paint cursor
+        // A block is part of the background so the glyph remains readable.
         let row = cursor.point.line.0 + content.display_offset as i32;
         if row < 0 || row >= num_lines as i32 {
             return;
         }
-        let cursor_x = origin.x + self.cell_width * cursor.point.column.0 as f32;
-        let cursor_y = origin.y + self.cell_height * row as f32;
-
-        let cursor_color = self.palette.resolve(
-            Color::Named(alacritty_terminal::vte::ansi::NamedColor::Cursor),
-            colors,
-        );
-
-        let cursor_bounds = Bounds {
-            origin: Point {
-                x: cursor_x,
-                y: cursor_y,
-            },
-            size: Size {
-                width: self.cell_width,
-                height: self.cell_height,
-            },
+        let x = origin.x + self.cell_width * cursor.point.column.0 as f32;
+        let y = origin.y + self.cell_height * row as f32;
+        let width = if grid[cursor.point].flags.contains(Flags::WIDE_CHAR) {
+            self.cell_width * 2.
+        } else {
+            self.cell_width
         };
-
+        let color = self.palette.resolve(Color::Named(NamedColor::Cursor), colors);
+        let mut bounds = Bounds::new(Point { x, y }, Size { width, height: self.cell_height });
+        let mut border = px(0.);
+        match cursor.shape {
+            CursorShape::Hidden | CursorShape::Block => return,
+            CursorShape::Beam => bounds.size.width = px(2.),
+            CursorShape::Underline => {
+                bounds.origin.y += self.cell_height - px(2.);
+                bounds.size.height = px(2.);
+            }
+            CursorShape::HollowBlock => border = px(1.),
+        }
         window.paint_quad(quad(
-            cursor_bounds,
-            px(0.0),
-            cursor_color,
-            Edges::<Pixels>::default(),
-            transparent_black(),
+            bounds,
+            px(0.),
+            if border > px(0.) { transparent_black() } else { color },
+            Edges::all(border),
+            color,
             Default::default(),
         ));
     }
