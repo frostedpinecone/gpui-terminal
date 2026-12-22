@@ -27,13 +27,13 @@
 //! using [portable-pty](https://docs.rs/portable-pty):
 //!
 //! ```ignore
-//! use gpui::{Application, Edges, px};
+//! use gpui::{AppContext, Edges, px};
 //! use gpui_terminal::{ColorPalette, TerminalConfig, TerminalView};
 //! use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 //! use std::sync::Arc;
 //!
 //! fn main() {
-//!     let app = Application::new();
+//!     let app = gpui_platform::application();
 //!     app.run(|cx| {
 //!         // 1. Create PTY with initial dimensions
 //!         let pty_system = native_pty_system();
@@ -87,9 +87,9 @@
 //!                         .with_resize_callback(resize_callback)
 //!                         .with_exit_callback(|_, cx| cx.quit())
 //!                 });
-//!                 terminal.read(cx).focus_handle().focus(window);
+//!                 terminal.read(cx).focus_handle().clone().focus(window, cx);
 //!                 terminal
-//!             })
+//!             }).await
 //!         }).detach();
 //!     });
 //! }

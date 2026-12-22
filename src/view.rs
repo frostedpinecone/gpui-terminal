@@ -44,7 +44,7 @@
 //! });
 //!
 //! // Focus the terminal to receive keyboard input
-//! terminal.read(cx).focus_handle().focus(window);
+//! terminal.read(cx).focus_handle().clone().focus(window, cx);
 //! ```
 
 use crate::colors::ColorPalette;
@@ -353,7 +353,7 @@ pub type ExitCallback = Box<dyn Fn(&mut Window, &mut Context<TerminalView>)>;
 /// The terminal must be focused to receive keyboard input:
 ///
 /// ```ignore
-/// terminal.read(cx).focus_handle().focus(window);
+/// terminal.read(cx).focus_handle().clone().focus(window, cx);
 /// ```
 ///
 /// # Callbacks
@@ -740,7 +740,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         // Request focus when clicking the terminal
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         cx.notify();
 
         // TODO: Implement mouse selection
@@ -782,7 +782,7 @@ impl TerminalView {
     /// Currently a placeholder for future scrollback support.
     fn on_scroll(
         &mut self,
-        _event: &ScrollWheelEvent,
+        _event: &ScrollEvent,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
@@ -929,7 +929,7 @@ impl Render for TerminalView {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .on_scroll(cx.listener(Self::on_scroll))
             .child(
                 canvas(
                     move |bounds, _window, _cx| bounds,
