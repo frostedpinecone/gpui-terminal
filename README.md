@@ -1,4 +1,10 @@
 # gpui-terminal
+
+> [!NOTE]
+> This fork is vibecoded. I direct an AI agent to implement changes,
+> write tests and update the docs. I recommend using and contributing to the
+> [original gpui-terminal project](https://github.com/zortax/gpui-terminal).
+
 ![Crates.io Version](https://img.shields.io/crates/v/gpui-terminal?logo=rust)
 
 A terminal emulator component for [GPUI](https://gpui.rs) applications. Uses [alacritty_terminal](https://docs.rs/alacritty_terminal) for VTE parsing.
