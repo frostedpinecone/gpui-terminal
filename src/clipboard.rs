@@ -1,4 +1,70 @@
+use crate::event::GpuiEventProxy;
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::selection::SelectionType;
+use alacritty_terminal::term::Term;
+use alacritty_terminal::term::cell::{Flags, LineLength};
 use anyhow::Result;
+
+/// Copy visible runs with Alacritty's tab and Unicode handling. Its normal
+/// selection_to_string also includes concealed characters and their marks.
+pub(crate) fn selection_text(term: &Term<GpuiEventProxy>) -> Option<String> {
+    let selection = term.selection.as_ref()?;
+    let range = selection.to_range(term)?;
+    let mut text = String::new();
+    for line in (range.start.line.0..=range.end.line.0).map(Line) {
+        let row = &term.grid()[line];
+        let mut start = if line == range.start.line || range.is_block {
+            range.start.column.0
+        } else {
+            0
+        };
+        let end = if line == range.end.line || range.is_block {
+            range.end.column.0 + 1
+        } else {
+            term.columns()
+        };
+        if start > 0 && row[Column(start)].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            start -= 1;
+        }
+
+        let visible = |first, last| {
+            term.bounds_to_string(Point::new(line, Column(first)), Point::new(line, Column(last)))
+        };
+        let mut run = start;
+        let end = end.min(row.line_length().0);
+        for col in start..end {
+            let flags = row[Column(col)].flags;
+            if col < run || !flags.intersects(Flags::HIDDEN | Flags::LEADING_WIDE_CHAR_SPACER) {
+                continue;
+            }
+            if run < col {
+                text.push_str(&visible(run, col - 1));
+            }
+            // Starting a visible run on a spacer would copy its preceding glyph.
+            if flags.contains(Flags::WIDE_CHAR) {
+                text.push_str("  ");
+                run = col + 2;
+            } else {
+                if !flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                    text.push(' ');
+                }
+                run = col + 1;
+            }
+        }
+        if run < end {
+            text.push_str(&visible(run, end - 1));
+        }
+        let wrapped = row[term.last_column()].flags.contains(Flags::WRAPLINE);
+        if line != range.end.line && (range.is_block || !wrapped) {
+            text.push('\n');
+        }
+    }
+    if selection.ty == SelectionType::Lines {
+        text.push('\n');
+    }
+    Some(text)
+}
 
 /// Clipboard wrapper for terminal copy/paste operations.
 ///
@@ -148,6 +214,35 @@ impl Default for Clipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TerminalState;
+    use alacritty_terminal::index::Side;
+    use alacritty_terminal::selection::Selection;
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn copying_masks_concealed_cells_in_both_directions() {
+        let (tx, _rx) = channel();
+        let mut state = TerminalState::new(8, 2, GpuiEventProxy::new(tx));
+        // Wrap into a second row, then push the first row into history.
+        state.process_bytes("A\x1b[8mX\u{301}水\x1b[28mBe\u{301}fgHi\r\nend".as_bytes());
+        state.with_term_mut(|term| {
+            let a = (Point::new(Line(-1), Column(0)), Side::Left);
+            let b = (Point::new(Line(1), Column(2)), Side::Right);
+            for (start, end) in [(a, b), (b, a)] {
+                let mut selection = Selection::new(SelectionType::Simple, start.0, start.1);
+                selection.update(end.0, end.1);
+                term.selection = Some(selection);
+                assert_eq!(term.selection_to_string().unwrap(), "AX\u{301}水Be\u{301}fgHi\nend");
+                assert_eq!(selection_text(term).unwrap(), "A   Be\u{301}fgHi\nend");
+            }
+
+            let spacer = Point::new(Line(-1), Column(3));
+            let mut selection = Selection::new(SelectionType::Simple, spacer, Side::Left);
+            selection.update(spacer, Side::Right);
+            term.selection = Some(selection);
+            assert_eq!(selection_text(term).unwrap(), "  ");
+        });
+    }
 
     #[test]
     fn test_clipboard_creation() {

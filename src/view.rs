@@ -768,7 +768,7 @@ impl TerminalView {
         let clipboard = mods.control && mods.shift && !mods.alt && !mods.platform;
         let mode = self.state.mode();
         let bytes = if clipboard && key.key.eq_ignore_ascii_case("c") {
-            if let Some(text) = self.state.with_term(|term| term.selection_to_string()) {
+            if let Some(text) = self.state.with_term(crate::clipboard::selection_text) {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
             cx.stop_propagation();
