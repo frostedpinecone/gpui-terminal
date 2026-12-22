@@ -875,7 +875,7 @@ impl TerminalView {
                 1
             };
             self.send(bytes.repeat(count), cx);
-        } else if !mode.intersects(TermMode::MOUSE_MODE) {
+        } else if !mode.intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN) {
             self.state.with_term_mut(|term| term.scroll_display(Scroll::Delta(lines)));
             cx.notify();
         }

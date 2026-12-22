@@ -45,13 +45,14 @@
 //! | `MOUSE_MOTION` | Report motion while buttons held |
 //! | `MOUSE_DRAG` | Report motion during drag |
 //! | `ALT_SCREEN` | Alternate screen (vim, less, etc.) |
+//! | `ALTERNATE_SCROLL` | Convert wheel input to arrows on the alternate screen |
 //!
 //! # Scroll Behavior
 //!
 //! Scroll handling depends on the terminal mode:
 //!
 //! 1. **Mouse mode enabled**: Send wheel events (codes 64/65)
-//! 2. **Alternate screen, no mouse**: Convert to arrow keys
+//! 2. **Alternate screen, no mouse**: Send arrows only when mode 1007 is enabled
 //! 3. **Normal screen, no mouse**: Return None (handle as scrollback)
 //!
 //! # Example
@@ -324,7 +325,7 @@ fn report(code: u8, pressed: bool, point: AlacPoint, mode: TermMode) -> Option<V
 /// This function generates the escape sequence for scroll wheel events.
 /// The behavior depends on the terminal mode:
 /// - In mouse mode: sends a mouse wheel report
-/// - In alternate screen without mouse mode: sends arrow key sequences
+/// - In alternate screen without mouse mode: sends arrows only when mode 1007 is enabled
 /// - In normal screen: returns None (let the terminal handle scrollback)
 ///
 /// # Arguments
@@ -337,7 +338,7 @@ fn report(code: u8, pressed: bool, point: AlacPoint, mode: TermMode) -> Option<V
 /// # Returns
 ///
 /// An optional vector of bytes representing the scroll report.
-/// Returns `None` if scrolling should be handled locally (scrollback).
+/// Returns `None` for local scrollback or disabled alternate scrolling.
 ///
 /// # Examples
 ///
@@ -363,12 +364,10 @@ pub fn scroll_report(
         return report(button | modifiers, true, point, mode);
     }
 
-    // If in alternate screen mode but no mouse reporting, send arrow keys
-    if mode.contains(TermMode::ALT_SCREEN) {
+    if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
         return Some(scroll_to_arrow_keys(delta, mode));
     }
 
-    // In normal screen mode without mouse reporting, let the terminal handle scrollback
     None
 }
 
@@ -656,9 +655,28 @@ mod tests {
     }
 
     #[test]
+    fn alternate_scroll_can_be_disabled_without_disabling_mouse_reports() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut state = crate::TerminalState::new(80, 24, crate::GpuiEventProxy::new(tx));
+        let point = AlacPoint::new(Line(0), Column(0));
+        let wheel = |mode| scroll_report(1, point, 0, mode);
+        assert_eq!(wheel(state.mode()), None);
+        state.process_bytes(b"\x1b[?1049h");
+        assert_eq!(wheel(state.mode()), Some(b"\x1b[A".to_vec()));
+        state.process_bytes(b"\x1b[?1007l");
+        assert_eq!(wheel(state.mode()), None);
+        state.process_bytes(b"\x1b[?1000h\x1b[?1006h");
+        assert_eq!(wheel(state.mode()), Some(b"\x1b[<64;1;1M".to_vec()));
+        state.process_bytes(b"\x1b[?1000l\x1b[?1007h\x1b[?1h");
+        assert_eq!(wheel(state.mode()), Some(b"\x1bOA".to_vec()));
+        state.process_bytes(b"\x1b[?1049l");
+        assert_eq!(wheel(state.mode()), None);
+    }
+
+    #[test]
     fn test_scroll_report_alternate_screen() {
         let point = AlacPoint::new(Line(0), Column(0));
-        let mode = TermMode::ALT_SCREEN;
+        let mode = TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL;
 
         // Scroll up in alternate screen = arrow up keys
         let bytes = scroll_report(3, point, 0, mode);
@@ -671,7 +689,7 @@ mod tests {
     #[test]
     fn test_scroll_report_alternate_screen_app_cursor() {
         let point = AlacPoint::new(Line(0), Column(0));
-        let mode = TermMode::ALT_SCREEN | TermMode::APP_CURSOR;
+        let mode = TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL | TermMode::APP_CURSOR;
 
         // Scroll down with app cursor mode
         let bytes = scroll_report(-2, point, 0, mode);
