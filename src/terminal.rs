@@ -44,6 +44,7 @@
 //!
 //! [`process_bytes`]: TerminalState::process_bytes
 
+use crate::ansi::TerminalHandler;
 use crate::event::GpuiEventProxy;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::{Config, Term, TermMode};
@@ -131,6 +132,7 @@ pub struct TerminalState {
 
     /// VTE parser for converting byte streams into terminal actions.
     parser: Processor,
+    event_proxy: GpuiEventProxy,
 }
 
 impl TerminalState {
@@ -172,7 +174,7 @@ impl TerminalState {
         let dimensions = TermDimensions::new(cols, rows);
 
         // Create the terminal with the given configuration and dimensions
-        let term = Term::new(config, &dimensions, event_proxy);
+        let term = Term::new(config, &dimensions, event_proxy.clone());
 
         // Create the VTE parser for processing incoming bytes
         let parser = Processor::new();
@@ -181,6 +183,7 @@ impl TerminalState {
             term: Arc::new(Mutex::new(term)),
             last_size: Mutex::new(dimensions),
             parser,
+            event_proxy,
         }
     }
 
@@ -207,9 +210,8 @@ impl TerminalState {
     /// ```
     pub fn process_bytes(&mut self, bytes: &[u8]) {
         let mut term = self.term.lock();
-        // The parser.advance method calls handler methods on the Term
-        // The Term implements the Handler trait from the VTE crate
-        self.parser.advance(&mut *term, bytes);
+        let mut handler = TerminalHandler { term: &mut term, events: &self.event_proxy };
+        self.parser.advance(&mut handler, bytes);
     }
 
     /// Resize the terminal to new dimensions.

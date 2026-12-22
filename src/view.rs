@@ -723,9 +723,7 @@ impl TerminalView {
                         cell_width: f32::from(geometry.map_or(self.renderer.cell_width, |g| g.width)).round() as u16,
                         cell_height: f32::from(geometry.map_or(self.renderer.cell_height, |g| g.height)).round() as u16,
                     };
-                    let reply = self.state.with_term(|term| {
-                        query_reply(request, size, &self.renderer.palette, term.colors())
-                    });
+                    let reply = query_reply(request, size, &self.renderer.palette);
                     if let Some(reply) = reply {
                         self.send(reply.into_bytes(), cx);
                     }
@@ -978,7 +976,6 @@ fn query_reply(
     event: Event,
     size: WindowSize,
     palette: &ColorPalette,
-    colors: &alacritty_terminal::term::color::Colors,
 ) -> Option<String> {
     match event {
         Event::PtyWrite(reply) => Some(reply),
@@ -991,7 +988,9 @@ fn query_reply(
                 i if i == NamedColor::Cursor as usize => Color::Named(NamedColor::Cursor),
                 _ => return None,
             };
-            let rgb = palette.resolve(color, colors).to_rgb();
+            // The request already captured any override. Only supply the
+            // configured default here, independent of later palette changes.
+            let rgb = palette.resolve(color, &Default::default()).to_rgb();
             let component = |value: f32| (value * 255.).round() as u8;
             Some(format(Rgb { r: component(rgb.r), g: component(rgb.g), b: component(rgb.b) }))
         }
@@ -1077,15 +1076,42 @@ mod tests {
         state.process_bytes(b"abc\x1b[6n\x1b[c\x1b[14t\x1b[18t\x1b]10;?\x07");
         state.process_bytes(b"\x1b]4;2;#abcdef\x07\x1b]4;2;?\x07");
         let replies: Vec<_> = rx.try_iter().filter_map(|event| match event {
-            TerminalEvent::Request(request) => state.with_term(|term| {
-                query_reply(request, size, &palette, term.colors())
-            }),
+            TerminalEvent::Request(request) => query_reply(request, size, &palette),
             _ => None,
         }).collect();
         assert_eq!(replies, [
             "\x1b[1;4R", "\x1b[?6c", "\x1b[4;160;320t", "\x1b[8;10;40t",
             "\x1b]10;rgb:0101/0202/0303\x07", "\x1b]4;2;rgb:abab/cdcd/efef\x07",
         ]);
+    }
+
+    #[test]
+    fn palette_queries_observe_stream_order_across_read_boundaries() {
+        let bytes = concat!(
+            "\x1b]4;2;#ff0000\x07\x1b]4;2;?\x07\x1b]4;2;#0000ff\x07",
+            "\x1b[6n\x1b]4;2;?;2;#00ff00;2;?\x1b\\",
+            "\x1b]10;?\x07\x1b]10;#112233\x07\x1b]10;?\x07\x1b]110\x07",
+        ).as_bytes();
+        let palette = ColorPalette::builder().foreground(1, 2, 3).build();
+        let size = WindowSize { num_lines: 2, num_cols: 8, cell_width: 8, cell_height: 16 };
+        for split in 0..=bytes.len() {
+            let (tx, rx) = mpsc::channel();
+            let mut state = TerminalState::new(8, 2, GpuiEventProxy::new(tx));
+            let mut replies = Vec::new();
+            for packet in [&bytes[..split], &bytes[split..]] {
+                state.process_bytes(packet);
+                for event in rx.try_iter() {
+                    if let TerminalEvent::Request(request) = event {
+                        replies.push(query_reply(request, size, &palette).unwrap());
+                    }
+                }
+            }
+            assert_eq!(replies, [
+                "\x1b]4;2;rgb:ffff/0000/0000\x07", "\x1b[1;1R",
+                "\x1b]4;2;rgb:0000/0000/ffff\x1b\\", "\x1b]4;2;rgb:0000/ffff/0000\x1b\\",
+                "\x1b]10;rgb:0101/0202/0303\x07", "\x1b]10;rgb:1111/2222/3333\x07",
+            ], "reply order for split at byte {split}");
+        }
     }
 
     #[test]

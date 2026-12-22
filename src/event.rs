@@ -80,6 +80,7 @@ pub enum TerminalEvent {
 ///
 /// This struct forwards relevant terminal events to a channel that can be
 /// consumed by the GPUI application on the main thread.
+#[derive(Clone)]
 pub struct GpuiEventProxy {
     /// Channel sender for forwarding events to the GPUI application.
     tx: Sender<TerminalEvent>,
