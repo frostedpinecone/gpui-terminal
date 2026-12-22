@@ -21,6 +21,7 @@ optional Terminal panel.
 - Keyboard input with application cursor mode and modified navigation and function keys
 - Focus notifications when requested by the application (mode 1004)
 - Mouse selection, scrollback and application mouse reporting
+- Ctrl+click events for visible project paths, compiler locations and HTTP(S) links
 - Ctrl+Shift+C to copy and Ctrl+Shift+V to paste, including bracketed paste
 - Optional clipboard write callbacks for OSC 52
 - Dynamic configuration (font size, colors)
@@ -60,6 +61,12 @@ The [standalone demo](src/main.rs) quits on stream closure. A multi-view
 host should retain and reap its child separately. Subscribe to
 `TerminalEvent::Exit` and `TerminalEvent::IoError` on the view for events
 while hidden. Callbacks that take a window run on the next render.
+
+Subscribe to [`TerminalLink`](src/link.rs) on the view to handle Ctrl+click.
+The host decides which destinations to open. Resolve file paths against a
+known directory and check that they stay in the project. Locations such as
+`src/main.rs:12:3` use one-based lines and columns. The widget follows
+soft wraps and leaves clicks to programs that request mouse reporting.
 
 ## Configuration
 

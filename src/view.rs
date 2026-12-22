@@ -51,6 +51,7 @@
 use crate::colors::ColorPalette;
 use crate::event::{GpuiEventProxy, TerminalEvent};
 use crate::input::keystroke_to_bytes;
+use crate::link::{self, TerminalLink};
 use crate::render::TerminalRenderer;
 use crate::mouse;
 use crate::stream::{self, Output};
@@ -415,6 +416,7 @@ pub struct TerminalView {
     geometry: Rc<Cell<Option<Geometry>>>,
     mouse_reports: mouse::MouseReports,
     selecting: bool,
+    link_press: Option<(GridPoint, Side, TerminalLink)>,
     scroll_remainder: f32,
     pending: Pending,
 
@@ -448,6 +450,7 @@ pub struct TerminalView {
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
+impl EventEmitter<TerminalLink> for TerminalView {}
 
 impl TerminalView {
     /// Create a new terminal with provided I/O streams.
@@ -571,6 +574,7 @@ impl TerminalView {
             geometry: Rc::new(Cell::new(None)),
             mouse_reports: mouse::MouseReports::default(),
             selecting: false,
+            link_press: None,
             scroll_remainder: 0.,
             pending: Pending::default(),
             event_rx,
@@ -799,6 +803,7 @@ impl TerminalView {
     fn on_focus_change(&mut self, focused: bool, cx: &mut Context<Self>) {
         if !focused {
             self.selecting = false;
+            self.link_press = None;
         }
         let bytes = focus_change(focused, self.state.mode(), &mut self.mouse_reports);
         if !bytes.is_empty() {
@@ -851,6 +856,7 @@ impl TerminalView {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.link_press = None;
         window.focus(&self.focus_handle, cx);
         let Some((mut point, side)) = self.hit(event.position) else { return };
         let mode = self.state.mode();
@@ -861,6 +867,9 @@ impl TerminalView {
                 self.mouse_reports.pressed(event.button, point);
             }
         } else if event.button == MouseButton::Left {
+            if event.click_count == 1 && event.modifiers == Modifiers::control() {
+                self.link_press = self.link_at(event.position, point).map(|link| (point, side, link));
+            }
             self.selecting = true;
             let kind = match event.click_count {
                 1 => SelectionType::Simple,
@@ -876,13 +885,35 @@ impl TerminalView {
         cx.notify();
     }
 
+    // Selection clamps to the edges. A link needs an actual cell under the pointer.
+    fn link_at(&self, position: Point<Pixels>, point: GridPoint) -> Option<TerminalLink> {
+        let g = self.geometry.get()?;
+        if position.x < g.origin.x || position.y < g.origin.y
+            || mouse::pixel_to_cell(position, g.origin, g.width, g.height) != point
+        {
+            return None;
+        }
+        self.state.with_term(|term| link::at(term, point))
+    }
+
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.button == MouseButton::Left {
             self.selecting = false;
         }
-        let Some((point, _)) = self.hit(event.position) else { return };
+        let press = self.link_press.take();
+        let Some((point, side)) = self.hit(event.position) else { return };
+        let mode = self.state.mode();
+        if let Some((start, edge, link)) = press
+            && event.button == MouseButton::Left
+            && event.modifiers == Modifiers::control()
+            && !mode.intersects(TermMode::MOUSE_MODE)
+            && (point, side) == (start, edge)
+            && self.link_at(event.position, point).as_ref() == Some(&link)
+        {
+            cx.emit(link);
+        }
         if let Some(bytes) = self.mouse_reports.release(
-            event.button, point, modifiers(event.modifiers), self.state.mode(),
+            event.button, point, modifiers(event.modifiers), mode,
         ) {
             self.send(bytes, cx);
         }
@@ -891,6 +922,11 @@ impl TerminalView {
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some((mut point, side)) = self.hit(event.position) else { return };
         let mode = self.state.mode();
+        if let Some((start, edge, _)) = &self.link_press
+            && ((point, side) != (*start, *edge) || mode.intersects(TermMode::MOUSE_MODE))
+        {
+            self.link_press = None;
+        }
         if mode.intersects(TermMode::MOUSE_MODE) {
             if let Some(bytes) = self.mouse_reports.motion(
                 event.pressed_button, point, modifiers(event.modifiers), mode,
@@ -909,6 +945,7 @@ impl TerminalView {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.link_press = None;
         let Some(g) = self.geometry.get() else { return };
         let Some((point, _)) = self.hit(event.position) else { return };
         cx.stop_propagation();

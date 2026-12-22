@@ -347,6 +347,7 @@ pub mod clipboard;
 pub mod colors;
 pub mod event;
 pub mod input;
+mod link;
 pub mod mouse;
 pub mod render;
 mod stream;
@@ -357,6 +358,7 @@ pub mod view;
 pub use clipboard::Clipboard;
 pub use colors::{ColorPalette, ColorPaletteBuilder};
 pub use event::{GpuiEventProxy, TerminalEvent};
+pub use link::TerminalLink;
 pub use render::TerminalRenderer;
 pub use terminal::TerminalState;
 pub use view::{

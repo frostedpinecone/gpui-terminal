@@ -1879,6 +1879,7 @@ dependencies = [
  "gpui_platform",
  "parking_lot",
  "portable-pty",
+ "url",
 ]
 
 [[package]]
