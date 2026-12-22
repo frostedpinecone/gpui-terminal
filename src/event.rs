@@ -67,7 +67,10 @@ pub enum TerminalEvent {
     /// The terminal wants to load data from the clipboard.
     ClipboardLoad,
 
-    /// The terminal process has exited.
+    /// A stream operation failed or the input queue filled up.
+    IoError(String),
+
+    /// The output stream closed. Hosts should also reap their child process.
     Exit,
 }
 

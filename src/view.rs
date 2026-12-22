@@ -18,12 +18,13 @@
 //! 3. The async task processes bytes through the VTE parser and calls `cx.notify()`
 //! 4. GPUI repaints the terminal with the updated grid
 //!
-//! This approach ensures the terminal only wakes when data arrives, avoiding polling.
+//! The GPUI task sleeps while the queue is empty. Nonblocking I/O workers
+//! retry after a short delay when their stream would block.
 //!
 //! # Thread Safety
 //!
 //! - [`TerminalView`] itself is not `Send` (it contains GPUI handles)
-//! - The stdin writer is wrapped in `Arc<parking_lot::Mutex<>>` for thread-safe writes
+//! - Separate workers own the reader and writer, with bounded queues in both directions
 //! - Callbacks ([`ResizeCallback`], [`KeyHandler`]) must be `Send + Sync`
 //!
 //! # Example
@@ -51,12 +52,23 @@ use crate::colors::ColorPalette;
 use crate::event::{GpuiEventProxy, TerminalEvent};
 use crate::input::keystroke_to_bytes;
 use crate::render::TerminalRenderer;
+use crate::stream::{self, Output};
 use crate::terminal::TerminalState;
 use gpui::{Edges, *};
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::mpsc;
-use std::thread;
+use std::time::Duration;
+
+// Window callbacks require a paint. Retain at most the latest value of each
+// while hidden. GPUI subscribers receive events immediately.
+#[derive(Default)]
+struct Pending {
+    bell: bool,
+    title: Option<String>,
+    clipboard: Option<String>,
+    exit: bool,
+}
 
 /// Configuration for terminal creation and runtime updates.
 ///
@@ -369,8 +381,8 @@ pub type ExitCallback = Box<dyn Fn(&mut Window, &mut Context<TerminalView>)>;
 ///
 /// # Thread Safety
 ///
-/// `TerminalView` is not `Send` as it contains GPUI handles. The stdin writer
-/// is internally wrapped in `Arc<parking_lot::Mutex<>>` for safe concurrent access.
+/// Workers stop on disconnect. Use nonblocking streams if the peer can
+/// outlive this view, since a generic blocking read or write cannot be cancelled.
 pub struct TerminalView {
     /// The terminal state managing the grid and VTE parser
     state: TerminalState,
@@ -382,7 +394,8 @@ pub struct TerminalView {
     focus_handle: FocusHandle,
 
     /// Writer for sending input to the terminal process
-    stdin_writer: Arc<parking_lot::Mutex<Box<dyn Write + Send>>>,
+    input: Option<stream::Input>,
+    pending: Pending,
 
     /// Receiver for terminal events from the event proxy
     event_rx: mpsc::Receiver<TerminalEvent>,
@@ -412,6 +425,8 @@ pub struct TerminalView {
     /// Callback for terminal exit events
     exit_callback: Option<ExitCallback>,
 }
+
+impl EventEmitter<TerminalEvent> for TerminalView {}
 
 impl TerminalView {
     /// Create a new terminal with provided I/O streams.
@@ -452,9 +467,6 @@ impl TerminalView {
         // Create event channel for terminal events
         let (event_tx, event_rx) = mpsc::channel();
 
-        // Clone event_tx for the reader task to send Exit event when PTY closes
-        let exit_event_tx = event_tx.clone();
-
         // Create event proxy for alacritty
         let event_proxy = GpuiEventProxy::new(event_tx);
 
@@ -472,48 +484,35 @@ impl TerminalView {
         // Create focus handle
         let focus_handle = cx.focus_handle();
 
-        // Wrap stdin writer in Arc<Mutex> for thread-safe access
-        let stdin_writer = Arc::new(parking_lot::Mutex::new(
-            Box::new(stdin_writer) as Box<dyn Write + Send>
-        ));
-
-        // Create async channel for bytes (push-based notification)
-        // Using flume instead of smol::channel because flume is executor-agnostic
-        // and properly wakes GPUI's async executor when data arrives
-        let (bytes_tx, bytes_rx) = flume::unbounded::<Vec<u8>>();
-
-        // Spawn background thread to read from stdout
-        // This thread sends bytes through the async channel
-        thread::spawn(move || {
-            Self::read_stdout_blocking(stdout_reader, bytes_tx);
-        });
-
-        // Spawn async task that awaits on the channel and notifies the view
-        // This is push-based: the task blocks until bytes arrive, then immediately notifies
-        let reader_task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            loop {
-                // Wait for bytes from the background reader (blocks until data arrives)
-                match bytes_rx.recv_async().await {
-                    Ok(bytes) => {
-                        // Process bytes and notify the view
-                        let result = this.update(cx, |view: &mut Self, cx: &mut Context<Self>| {
-                            view.state.process_bytes(&bytes);
-                            cx.notify();
-                        });
-                        if result.is_err() {
-                            // View was dropped, exit
-                            break;
+        let (input, output) = stream::start(stdin_writer, stdout_reader);
+        let reader_task = cx.spawn(async move |this, cx| {
+            while let Ok(first) = output.recv_async().await {
+                let result = this.update(cx, |view, cx| {
+                    // Limit one update to 32 KiB so a noisy program cannot
+                    // monopolize the foreground executor.
+                    for packet in std::iter::once(first).chain(output.try_iter().take(7)) {
+                        match packet {
+                            Output::Bytes(bytes) => {
+                                view.state.process_bytes(&bytes);
+                                view.drain_events(cx);
+                            }
+                            Output::Error(error) => cx.emit(TerminalEvent::IoError(error)),
+                            Output::Closed => {
+                                view.input = None;
+                                view.pending.exit = true;
+                                cx.emit(TerminalEvent::Exit);
+                                break;
+                            }
                         }
                     }
-                    Err(_) => {
-                        // Channel closed - PTY has finished, send Exit event
-                        let _ = exit_event_tx.send(TerminalEvent::Exit);
-                        // Notify view to process the Exit event
-                        let _ = this.update(cx, |_view, cx: &mut Context<Self>| {
-                            cx.notify();
-                        });
-                        break;
-                    }
+                    cx.notify();
+                    view.input.is_some()
+                });
+                if !matches!(result, Ok(true)) {
+                    break;
+                }
+                if !output.is_empty() {
+                    cx.background_executor().timer(Duration::from_millis(1)).await;
                 }
             }
         });
@@ -522,7 +521,8 @@ impl TerminalView {
             state,
             renderer,
             focus_handle,
-            stdin_writer,
+            input: Some(input),
+            pending: Pending::default(),
             event_rx,
             config,
             _reader_task: reader_task,
@@ -677,36 +677,41 @@ impl TerminalView {
         self
     }
 
-    /// Background thread that reads from stdout.
-    ///
-    /// This function runs in a background thread, continuously reading bytes
-    /// from the stdout reader and sending them through the async channel.
-    /// The async channel allows the main async task to be woken up immediately
-    /// when data arrives (push-based).
-    fn read_stdout_blocking<R: Read + Send + 'static>(
-        mut stdout_reader: R,
-        bytes_tx: flume::Sender<Vec<u8>>,
-    ) {
-        let mut buffer = [0u8; 4096];
+    fn send(&self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        if let Some(input) = &self.input
+            && let Err(error) = input.send(bytes)
+        {
+            cx.emit(TerminalEvent::IoError(error.into()));
+        }
+    }
 
-        loop {
-            match stdout_reader.read(&mut buffer) {
-                Ok(0) => {
-                    // EOF - channel will be dropped, signaling completion
-                    break;
-                }
-                Ok(n) => {
-                    // Send bytes to the async task
-                    let bytes = buffer[..n].to_vec();
-                    if bytes_tx.send(bytes).is_err() {
-                        break; // Channel closed
-                    }
-                }
-                Err(_) => {
-                    // Read error
-                    break;
-                }
+    fn drain_events(&mut self, cx: &mut Context<Self>) {
+        while let Ok(event) = self.event_rx.try_recv() {
+            match event {
+                TerminalEvent::Bell => self.pending.bell = true,
+                TerminalEvent::Title(ref title) => self.pending.title = Some(title.clone()),
+                TerminalEvent::ClipboardStore(ref text) => self.pending.clipboard = Some(text.clone()),
+                TerminalEvent::Exit => self.pending.exit = true,
+                TerminalEvent::Wakeup => continue,
+                TerminalEvent::ClipboardLoad | TerminalEvent::IoError(_) => {}
             }
+            cx.emit(event);
+        }
+    }
+
+    fn process_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pending = std::mem::take(&mut self.pending);
+        if pending.bell && let Some(callback) = &self.bell_callback {
+            callback(window, cx);
+        }
+        if let (Some(title), Some(callback)) = (pending.title, &self.title_callback) {
+            callback(window, cx, &title);
+        }
+        if let (Some(text), Some(callback)) = (pending.clipboard, &self.clipboard_store_callback) {
+            callback(window, cx, &text);
+        }
+        if pending.exit && let Some(callback) = &self.exit_callback {
+            callback(window, cx);
         }
     }
 
@@ -715,7 +720,7 @@ impl TerminalView {
     /// Converts GPUI keystrokes to terminal escape sequences and writes them
     /// to the stdin writer. If a key handler is set and returns true, the event
     /// is consumed and not sent to the terminal.
-    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         // Check if key handler wants to consume this event
         if let Some(ref handler) = self.key_handler
             && handler(event)
@@ -724,9 +729,7 @@ impl TerminalView {
         }
 
         if let Some(bytes) = keystroke_to_bytes(&event.keystroke, self.state.mode()) {
-            let mut writer = self.stdin_writer.lock();
-            let _ = writer.write_all(&bytes);
-            let _ = writer.flush();
+            self.send(bytes, cx);
         }
     }
 
@@ -789,46 +792,6 @@ impl TerminalView {
         // TODO: Implement scrollback
         // - Scroll the terminal display up/down
         // - Send scroll reports if alternate screen is not active
-    }
-
-    /// Process pending terminal events.
-    ///
-    /// This method drains all available events from the event receiver
-    /// and handles them appropriately. Note: bytes are processed in the
-    /// async reader task, not here.
-    fn process_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Process terminal events (from alacritty event proxy)
-        while let Ok(event) = self.event_rx.try_recv() {
-            match event {
-                TerminalEvent::Wakeup => {
-                    // Terminal has new content - already handled by async task
-                }
-                TerminalEvent::Bell => {
-                    if let Some(ref callback) = self.bell_callback {
-                        callback(window, cx);
-                    }
-                }
-                TerminalEvent::Title(title) => {
-                    if let Some(ref callback) = self.title_callback {
-                        callback(window, cx, &title);
-                    }
-                }
-                TerminalEvent::ClipboardStore(text) => {
-                    if let Some(ref callback) = self.clipboard_store_callback {
-                        callback(window, cx, &text);
-                    }
-                }
-                TerminalEvent::ClipboardLoad => {
-                    // Terminal wants to load data from clipboard
-                    // TODO: Implement clipboard integration
-                }
-                TerminalEvent::Exit => {
-                    if let Some(ref callback) = self.exit_callback {
-                        callback(window, cx);
-                    }
-                }
-            }
-        }
     }
 
     /// Get the current terminal dimensions.

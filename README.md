@@ -21,7 +21,7 @@ optional Terminal panel.
 - Keyboard input with application cursor mode (vim/tmux compatible)
 - Optional clipboard write callbacks for OSC 52
 - Dynamic configuration (font size, colors)
-- Push-based async I/O
+- Bounded input and output queues with background I/O workers
 - Accepts any `Read`/`Write` streams (not tied to a specific PTY library)
 
 ## Usage
@@ -50,7 +50,10 @@ let terminal = cx.new(|cx| {
 });
 ```
 
-See `src/main.rs` for a complete example using `portable-pty`.
+The [standalone demo](src/main.rs) quits on stream closure. A multi-view
+host should retain and reap its child separately. Subscribe to
+`TerminalEvent::Exit` and `TerminalEvent::IoError` on the view for events
+while hidden. Callbacks that take a window run on the next render.
 
 ## Configuration
 
@@ -74,6 +77,13 @@ let config = TerminalConfig {
     colors,
 };
 ```
+
+## Stream handling
+
+The output queue holds 32 chunks of up to 4 KiB each. Input over the
+1 MiB or 256-message queue limit is rejected with an I/O event. Nonblocking
+streams let the workers stop when the view is dropped. A blocked system
+call on a generic stream needs the host or peer to unblock it.
 
 ## Current Limitations
 

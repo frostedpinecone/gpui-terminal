@@ -129,7 +129,7 @@
 //!    which processes them through the VTE parser and notifies GPUI to repaint.
 //!
 //! 2. **Input to PTY**: Keyboard events are converted to terminal escape sequences
-//!    by the [`input`] module and written directly to the PTY stdin.
+//!    by the [`input`] module. A worker writes these bytes to the PTY in order.
 //!
 //! 3. **Rendering**: On each paint, [`TerminalRenderer`] reads the terminal grid,
 //!    batches cells with identical styling, and draws backgrounds, text, and cursor.
@@ -231,7 +231,9 @@
 //!
 //! ### Exit Callback
 //!
-//! Called when the terminal process exits:
+//! The window callback runs on the first render after the output stream
+//! closes. Subscribe to [`TerminalEvent::Exit`] for a hidden view and
+//! wait for the child separately to get its exit status.
 //!
 //! ```ignore
 //! terminal.with_exit_callback(|window, cx| {
@@ -344,6 +346,7 @@ pub mod event;
 pub mod input;
 pub mod mouse;
 pub mod render;
+mod stream;
 pub mod terminal;
 pub mod view;
 
