@@ -314,6 +314,19 @@ impl MouseReports {
         mouse_button_report(button, false, point, modifiers, mode)
     }
 
+    // A hidden view might never see the corresponding mouse-up event.
+    pub fn finish_drags(&mut self, mode: TermMode) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        if let Some(point) = self.last_cell.take() {
+            for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+                if let Some(release) = self.release(button, point, 0, mode) {
+                    bytes.extend(release);
+                }
+            }
+        }
+        bytes
+    }
+
     pub fn motion(
         &mut self,
         button: Option<MouseButton>,

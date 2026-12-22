@@ -408,6 +408,7 @@ pub struct TerminalView {
 
     /// Focus handle for keyboard event handling
     focus_handle: FocusHandle,
+    focus_listeners: Option<(AnyWindowHandle, [Subscription; 2])>,
 
     /// Writer for sending input to the terminal process
     input: Option<stream::Input>,
@@ -565,6 +566,7 @@ impl TerminalView {
             state,
             renderer,
             focus_handle,
+            focus_listeners: None,
             input: Some(input),
             geometry: Rc::new(Cell::new(None)),
             mouse_reports: mouse::MouseReports::default(),
@@ -778,6 +780,32 @@ impl TerminalView {
         }
     }
 
+    // GPUI's focus path excludes inactive windows and views removed from
+    // layout. Keep listening while the host hides an existing session.
+    fn track_window_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = window.window_handle();
+        if self.focus_listeners.as_ref().is_some_and(|(current, _)| *current == handle) {
+            return;
+        }
+        let focus = cx.on_focus(&self.focus_handle, window, |view, _, cx| {
+            view.on_focus_change(true, cx);
+        });
+        let blur = cx.on_blur(&self.focus_handle, window, |view, _, cx| {
+            view.on_focus_change(false, cx);
+        });
+        self.focus_listeners = Some((handle, [focus, blur]));
+    }
+
+    fn on_focus_change(&mut self, focused: bool, cx: &mut Context<Self>) {
+        if !focused {
+            self.selecting = false;
+        }
+        let bytes = focus_change(focused, self.state.mode(), &mut self.mouse_reports);
+        if !bytes.is_empty() {
+            self.send(bytes, cx);
+        }
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if self.key_handler.as_ref().is_some_and(|handler| handler(event)) {
             cx.stop_propagation();
@@ -984,6 +1012,14 @@ fn modifiers(mods: Modifiers) -> u8 {
     mouse::encode_modifiers(mods.shift, mods.alt, mods.control)
 }
 
+fn focus_change(focused: bool, mode: TermMode, mouse: &mut mouse::MouseReports) -> Vec<u8> {
+    let mut bytes = if focused { Vec::new() } else { mouse.finish_drags(mode) };
+    if mode.contains(TermMode::FOCUS_IN_OUT) {
+        bytes.extend_from_slice(if focused { b"\x1b[I" } else { b"\x1b[O" });
+    }
+    bytes
+}
+
 fn paste(text: &str, mode: TermMode) -> Vec<u8> {
     let text = text.replace("\r\n", "\n");
     if mode.contains(TermMode::BRACKETED_PASTE) {
@@ -1023,6 +1059,7 @@ fn query_reply(
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.track_window_focus(window, cx);
         // Process any pending events
         self.process_events(window, cx);
 
@@ -1087,9 +1124,31 @@ impl Render for TerminalView {
 #[cfg(test)]
 mod tests {
     use super::{Config, Dimensions, GpuiEventProxy, Scroll, TermDimensions, TermMode, TerminalEvent,
-        TerminalState, WindowSize, paste, query_reply};
+        TerminalState, WindowSize, focus_change, mouse, paste, query_reply};
     use crate::ColorPalette;
     use std::sync::mpsc;
+
+    #[test]
+    fn blur_finishes_drags_even_when_focus_reporting_is_disabled() {
+        use alacritty_terminal::index::{Column, Line, Point};
+        use gpui::MouseButton;
+
+        let (tx, _rx) = mpsc::channel();
+        let mut state = TerminalState::new(80, 24, GpuiEventProxy::new(tx));
+        let mut mouse = mouse::MouseReports::default();
+        let cell = Point::new(Line(1), Column(2));
+        state.process_bytes(b"\x1b[?1002h\x1b[?1006h\x1b[?1004h");
+        assert_eq!(focus_change(true, state.mode(), &mut mouse), b"\x1b[I");
+        mouse.pressed(MouseButton::Left, cell);
+        assert_eq!(focus_change(false, state.mode(), &mut mouse), b"\x1b[<0;3;2m\x1b[O");
+        assert_eq!(mouse.release(MouseButton::Left, cell, 0, state.mode()), None);
+
+        state.process_bytes(b"\x1b[?1004l");
+        assert!(focus_change(true, state.mode(), &mut mouse).is_empty());
+        mouse.pressed(MouseButton::Right, cell);
+        assert_eq!(focus_change(false, state.mode(), &mut mouse), b"\x1b[<2;3;2m");
+        assert!(focus_change(false, state.mode(), &mut mouse).is_empty());
+    }
 
     #[test]
     fn queries_follow_canvas_resizes_and_palette_changes() {

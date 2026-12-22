@@ -19,6 +19,7 @@ optional Terminal panel.
 - 16 ANSI colors, 256-color mode, and 24-bit true color
 - Bold, italic, and underline text styles
 - Keyboard input with application cursor mode and modified navigation and function keys
+- Focus notifications when requested by the application (mode 1004)
 - Mouse selection, scrollback and application mouse reporting
 - Ctrl+Shift+C to copy and Ctrl+Shift+V to paste, including bracketed paste
 - Optional clipboard write callbacks for OSC 52
