@@ -19,7 +19,8 @@
 //!
 //! ## Arrow Keys
 //!
-//! Arrow key sequences depend on application cursor mode:
+//! Unmodified arrows depend on application cursor mode. With Shift, Alt or
+//! Ctrl, use CSI 1 followed by the modifier parameter and the direction.
 //!
 //! | Key | Normal Mode | App Cursor Mode |
 //! |-----|-------------|-----------------|
@@ -32,8 +33,8 @@
 //!
 //! | Key | Sequence |
 //! |-----|----------|
-//! | Home | `\x1b[H` |
-//! | End | `\x1b[F` |
+//! | Home | `\x1b[H` (application mode `\x1bOH`) |
+//! | End | `\x1b[F` (application mode `\x1bOF`) |
 //! | PageUp | `\x1b[5~` |
 //! | PageDown | `\x1b[6~` |
 //! | Insert | `\x1b[2~` |
@@ -134,35 +135,13 @@ pub fn keystroke_to_bytes(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u
             return Some(b"\t".to_vec());
         }
 
-        // Arrow keys - check APP_CURSOR mode
-        "up" => {
-            if mode.contains(TermMode::APP_CURSOR) {
-                return Some(b"\x1bOA".to_vec());
-            }
-            return Some(b"\x1b[A".to_vec());
-        }
-        "down" => {
-            if mode.contains(TermMode::APP_CURSOR) {
-                return Some(b"\x1bOB".to_vec());
-            }
-            return Some(b"\x1b[B".to_vec());
-        }
-        "right" => {
-            if mode.contains(TermMode::APP_CURSOR) {
-                return Some(b"\x1bOC".to_vec());
-            }
-            return Some(b"\x1b[C".to_vec());
-        }
-        "left" => {
-            if mode.contains(TermMode::APP_CURSOR) {
-                return Some(b"\x1bOD".to_vec());
-            }
-            return Some(b"\x1b[D".to_vec());
-        }
-
         // Navigation keys
-        "home" => return Some(b"\x1b[H".to_vec()),
-        "end" => return Some(b"\x1b[F".to_vec()),
+        "up" => return Some(cursor_key(b'A', keystroke.modifiers, mode)),
+        "down" => return Some(cursor_key(b'B', keystroke.modifiers, mode)),
+        "right" => return Some(cursor_key(b'C', keystroke.modifiers, mode)),
+        "left" => return Some(cursor_key(b'D', keystroke.modifiers, mode)),
+        "home" => return Some(cursor_key(b'H', keystroke.modifiers, mode)),
+        "end" => return Some(cursor_key(b'F', keystroke.modifiers, mode)),
         "pageup" => return Some(b"\x1b[5~".to_vec()),
         "pagedown" => return Some(b"\x1b[6~".to_vec()),
         "insert" => return Some(b"\x1b[2~".to_vec()),
@@ -258,6 +237,16 @@ pub fn keystroke_to_bytes(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u
     None
 }
 
+fn cursor_key(code: u8, mods: gpui::Modifiers, mode: TermMode) -> Vec<u8> {
+    // xterm encodes modifiers as one plus the Shift, Alt and Ctrl bit mask.
+    let mask = u8::from(mods.shift) | (u8::from(mods.alt) << 1) | (u8::from(mods.control) << 2);
+    if mask != 0 {
+        return vec![0x1b, b'[', b'1', b';', b'1' + mask, code];
+    }
+    let prefix = if mode.contains(TermMode::APP_CURSOR) { b'O' } else { b'[' };
+    vec![0x1b, prefix, code]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,6 +318,31 @@ mod tests {
 
         let left = Keystroke::parse("left").unwrap();
         assert_eq!(keystroke_to_bytes(&left, mode), Some(b"\x1bOD".to_vec()));
+    }
+
+    #[test]
+    fn modified_navigation_keys_preserve_modifiers_in_both_cursor_modes() {
+        for mode in [TermMode::empty(), TermMode::APP_CURSOR] {
+            for (key, expected) in [
+                ("ctrl-left", "\x1b[1;5D"),
+                ("shift-right", "\x1b[1;2C"),
+                ("alt-up", "\x1b[1;3A"),
+                ("ctrl-alt-shift-down", "\x1b[1;8B"),
+                ("ctrl-home", "\x1b[1;5H"),
+                ("shift-end", "\x1b[1;2F"),
+            ] {
+                let bytes = keystroke_to_bytes(&Keystroke::parse(key).unwrap(), mode);
+                assert_eq!(bytes.as_deref(), Some(expected.as_bytes()), "{key} in {mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn home_and_end_follow_application_cursor_mode() {
+        for (key, expected) in [("home", "\x1bOH"), ("end", "\x1bOF")] {
+            let bytes = keystroke_to_bytes(&Keystroke::parse(key).unwrap(), TermMode::APP_CURSOR);
+            assert_eq!(bytes.as_deref(), Some(expected.as_bytes()), "{key}");
+        }
     }
 
     #[test]
