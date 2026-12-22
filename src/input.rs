@@ -12,6 +12,7 @@
 //! | Enter | `\r` (0x0D) | Carriage return |
 //! | Escape | `\x1b` (0x1B) | ESC |
 //! | Backspace | `\x7f` (0x7F) | DEL |
+//! | Alt+Backspace | `\x1b\x7f` | ESC followed by DEL |
 //! | Tab | `\t` (0x09) | Horizontal tab |
 //! | Shift+Tab | `\x1b[Z` | Backtab |
 //! | Space | ` ` (0x20) | Space |
@@ -46,6 +47,9 @@
 //! |-----|----------|
 //! | F1-F4 | `\x1bOP` - `\x1bOS` |
 //! | F5-F12 | `\x1b[15~` - `\x1b[24~` |
+//!
+//! Modified F1-F4 use the same CSI modifier format as arrows. For Insert,
+//! Delete, PageUp, PageDown and F5-F12 the modifier follows the key number.
 //!
 //! ## Control Combinations
 //!
@@ -115,57 +119,60 @@ use gpui::Keystroke;
 /// assert_eq!(bytes, Some(b"\r".to_vec()));
 /// ```
 pub fn keystroke_to_bytes(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
+    let mods = keystroke.modifiers;
+    let app_cursor = mode.contains(TermMode::APP_CURSOR);
     // Handle special keys first
     match keystroke.key.as_str() {
         // Basic control characters
         "space" => {
-            if keystroke.modifiers.control {
+            if mods.control {
                 return Some(b"\x00".to_vec()); // Ctrl+Space = NUL
             }
             return Some(b" ".to_vec());
         }
         "enter" => return Some(b"\r".to_vec()),
         "escape" => return Some(b"\x1b".to_vec()),
+        "backspace" if mods.alt => return Some(b"\x1b\x7f".to_vec()),
         "backspace" => return Some(b"\x7f".to_vec()),
         "tab" => {
             // Shift+Tab sends a different sequence
-            if keystroke.modifiers.shift {
+            if mods.shift {
                 return Some(b"\x1b[Z".to_vec());
             }
             return Some(b"\t".to_vec());
         }
 
         // Navigation keys
-        "up" => return Some(cursor_key(b'A', keystroke.modifiers, mode)),
-        "down" => return Some(cursor_key(b'B', keystroke.modifiers, mode)),
-        "right" => return Some(cursor_key(b'C', keystroke.modifiers, mode)),
-        "left" => return Some(cursor_key(b'D', keystroke.modifiers, mode)),
-        "home" => return Some(cursor_key(b'H', keystroke.modifiers, mode)),
-        "end" => return Some(cursor_key(b'F', keystroke.modifiers, mode)),
-        "pageup" => return Some(b"\x1b[5~".to_vec()),
-        "pagedown" => return Some(b"\x1b[6~".to_vec()),
-        "insert" => return Some(b"\x1b[2~".to_vec()),
-        "delete" => return Some(b"\x1b[3~".to_vec()),
+        "up" => return Some(letter_key(b'A', mods, app_cursor)),
+        "down" => return Some(letter_key(b'B', mods, app_cursor)),
+        "right" => return Some(letter_key(b'C', mods, app_cursor)),
+        "left" => return Some(letter_key(b'D', mods, app_cursor)),
+        "home" => return Some(letter_key(b'H', mods, app_cursor)),
+        "end" => return Some(letter_key(b'F', mods, app_cursor)),
+        "pageup" => return Some(tilde_key(5, mods)),
+        "pagedown" => return Some(tilde_key(6, mods)),
+        "insert" => return Some(tilde_key(2, mods)),
+        "delete" => return Some(tilde_key(3, mods)),
 
         // Function keys
-        "f1" => return Some(b"\x1bOP".to_vec()),
-        "f2" => return Some(b"\x1bOQ".to_vec()),
-        "f3" => return Some(b"\x1bOR".to_vec()),
-        "f4" => return Some(b"\x1bOS".to_vec()),
-        "f5" => return Some(b"\x1b[15~".to_vec()),
-        "f6" => return Some(b"\x1b[17~".to_vec()),
-        "f7" => return Some(b"\x1b[18~".to_vec()),
-        "f8" => return Some(b"\x1b[19~".to_vec()),
-        "f9" => return Some(b"\x1b[20~".to_vec()),
-        "f10" => return Some(b"\x1b[21~".to_vec()),
-        "f11" => return Some(b"\x1b[23~".to_vec()),
-        "f12" => return Some(b"\x1b[24~".to_vec()),
+        "f1" => return Some(letter_key(b'P', mods, true)),
+        "f2" => return Some(letter_key(b'Q', mods, true)),
+        "f3" => return Some(letter_key(b'R', mods, true)),
+        "f4" => return Some(letter_key(b'S', mods, true)),
+        "f5" => return Some(tilde_key(15, mods)),
+        "f6" => return Some(tilde_key(17, mods)),
+        "f7" => return Some(tilde_key(18, mods)),
+        "f8" => return Some(tilde_key(19, mods)),
+        "f9" => return Some(tilde_key(20, mods)),
+        "f10" => return Some(tilde_key(21, mods)),
+        "f11" => return Some(tilde_key(23, mods)),
+        "f12" => return Some(tilde_key(24, mods)),
 
         _ => {}
     }
 
     // Handle Ctrl+key combinations
-    if keystroke.modifiers.control {
+    if mods.control {
         let key = keystroke.key.as_str();
 
         // Ctrl+A through Ctrl+Z map to 0x01 through 0x1a
@@ -192,7 +199,7 @@ pub fn keystroke_to_bytes(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u
     }
 
     // Handle Alt+key combinations
-    if keystroke.modifiers.alt {
+    if mods.alt {
         let key = keystroke.key.as_str();
         if key.len() == 1 {
             // Alt+key sends ESC followed by the key
@@ -208,8 +215,8 @@ pub fn keystroke_to_bytes(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u
     // Handle regular printable characters
     // Use key_char if available (contains the actual typed character with modifiers like Shift)
     if let Some(key_char) = &keystroke.key_char
-        && !keystroke.modifiers.control
-        && !keystroke.modifiers.alt
+        && !mods.control
+        && !mods.alt
     {
         return Some(key_char.as_bytes().to_vec());
     }
@@ -218,9 +225,9 @@ pub fn keystroke_to_bytes(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u
     let key = keystroke.key.as_str();
     if key.len() == 1 {
         let ch = key.chars().next().unwrap();
-        if ch.is_ascii() && !keystroke.modifiers.control {
+        if ch.is_ascii() && !mods.control {
             // Handle shift modifier for uppercase
-            let ch = if keystroke.modifiers.shift {
+            let ch = if mods.shift {
                 ch.to_ascii_uppercase()
             } else {
                 ch
@@ -228,7 +235,7 @@ pub fn keystroke_to_bytes(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u
             return Some(vec![ch as u8]);
         }
         // For non-ASCII characters, encode as UTF-8
-        if !keystroke.modifiers.control && !keystroke.modifiers.alt {
+        if !mods.control && !mods.alt {
             return Some(key.as_bytes().to_vec());
         }
     }
@@ -237,14 +244,26 @@ pub fn keystroke_to_bytes(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u
     None
 }
 
-fn cursor_key(code: u8, mods: gpui::Modifiers, mode: TermMode) -> Vec<u8> {
+fn modifier_parameter(mods: gpui::Modifiers) -> u8 {
     // xterm encodes modifiers as one plus the Shift, Alt and Ctrl bit mask.
-    let mask = u8::from(mods.shift) | (u8::from(mods.alt) << 1) | (u8::from(mods.control) << 2);
-    if mask != 0 {
-        return vec![0x1b, b'[', b'1', b';', b'1' + mask, code];
+    1 + u8::from(mods.shift) + 2 * u8::from(mods.alt) + 4 * u8::from(mods.control)
+}
+
+fn letter_key(code: u8, mods: gpui::Modifiers, ss3: bool) -> Vec<u8> {
+    let parameter = modifier_parameter(mods);
+    if parameter != 1 {
+        return vec![0x1b, b'[', b'1', b';', b'0' + parameter, code];
     }
-    let prefix = if mode.contains(TermMode::APP_CURSOR) { b'O' } else { b'[' };
+    let prefix = if ss3 { b'O' } else { b'[' };
     vec![0x1b, prefix, code]
+}
+
+fn tilde_key(number: u8, mods: gpui::Modifiers) -> Vec<u8> {
+    match modifier_parameter(mods) {
+        1 => format!("\x1b[{number}~"),
+        parameter => format!("\x1b[{number};{parameter}~"),
+    }
+    .into_bytes()
 }
 
 #[cfg(test)]
@@ -330,6 +349,25 @@ mod tests {
                 ("ctrl-alt-shift-down", "\x1b[1;8B"),
                 ("ctrl-home", "\x1b[1;5H"),
                 ("shift-end", "\x1b[1;2F"),
+            ] {
+                let bytes = keystroke_to_bytes(&Keystroke::parse(key).unwrap(), mode);
+                assert_eq!(bytes.as_deref(), Some(expected.as_bytes()), "{key} in {mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn editing_paging_and_function_keys_keep_their_modifiers() {
+        for mode in [TermMode::empty(), TermMode::APP_CURSOR] {
+            for (key, expected) in [
+                ("delete", "\x1b[3~"), ("ctrl-delete", "\x1b[3;5~"),
+                ("insert", "\x1b[2~"), ("shift-insert", "\x1b[2;2~"),
+                ("ctrl-pageup", "\x1b[5;5~"), ("shift-pagedown", "\x1b[6;2~"),
+                ("f1", "\x1bOP"), ("shift-f1", "\x1b[1;2P"),
+                ("alt-f2", "\x1b[1;3Q"), ("ctrl-f3", "\x1b[1;5R"),
+                ("ctrl-shift-f4", "\x1b[1;6S"), ("ctrl-alt-f5", "\x1b[15;7~"),
+                ("shift-f10", "\x1b[21;2~"), ("ctrl-alt-shift-f12", "\x1b[24;8~"),
+                ("backspace", "\x7f"), ("alt-backspace", "\x1b\x7f"),
             ] {
                 let bytes = keystroke_to_bytes(&Keystroke::parse(key).unwrap(), mode);
                 assert_eq!(bytes.as_deref(), Some(expected.as_bytes()), "{key} in {mode:?}");
