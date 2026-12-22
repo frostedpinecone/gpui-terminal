@@ -281,7 +281,55 @@ pub fn mouse_button_report(
     report(code | modifiers, pressed, point, mode)
 }
 
-pub(crate) fn motion_report(
+/// Only a press accepted by this view's input queue starts a PTY drag.
+#[derive(Default)]
+pub(crate) struct MouseReports {
+    pressed: std::collections::HashSet<MouseButton>,
+    last_cell: Option<AlacPoint>,
+}
+
+impl MouseReports {
+    pub fn pressed(&mut self, button: MouseButton, point: AlacPoint) {
+        self.pressed.insert(button);
+        self.last_cell = Some(point);
+    }
+
+    pub fn release(
+        &mut self,
+        button: MouseButton,
+        mut point: AlacPoint,
+        modifiers: u8,
+        mode: TermMode,
+    ) -> Option<Vec<u8>> {
+        if !self.pressed.remove(&button) {
+            return None;
+        }
+        // A drag can end beyond the last coordinate the encoding can
+        // represent. Still release the button at the nearest valid cell.
+        if !mode.contains(TermMode::SGR_MOUSE) {
+            let max = if mode.contains(TermMode::UTF8_MOUSE) { 2014 } else { 222 };
+            point.column.0 = point.column.0.min(max);
+            point.line.0 = point.line.0.min(max as i32);
+        }
+        mouse_button_report(button, false, point, modifiers, mode)
+    }
+
+    pub fn motion(
+        &mut self,
+        button: Option<MouseButton>,
+        point: AlacPoint,
+        modifiers: u8,
+        mode: TermMode,
+    ) -> Option<Vec<u8>> {
+        if self.last_cell.replace(point) == Some(point) {
+            return None;
+        }
+        // All-motion mode still reports the pointer moving over the view.
+        motion_report(button.filter(|b| self.pressed.contains(b)), point, modifiers, mode)
+    }
+}
+
+fn motion_report(
     button: Option<MouseButton>,
     point: AlacPoint,
     modifiers: u8,
@@ -568,6 +616,25 @@ mod tests {
         assert!(selection.contains(AlacPoint::new(Line(6), Column(15))));
         assert!(selection.contains(AlacPoint::new(Line(5), Column(10))));
         assert!(selection.contains(AlacPoint::new(Line(7), Column(20))));
+    }
+
+    #[test]
+    fn drags_belong_to_the_view_that_reported_the_press() {
+        let mut reports = MouseReports::default();
+        let left = MouseButton::Left;
+        let cell = |col| AlacPoint::new(Line(1), Column(col));
+        let mode = TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE;
+        reports.pressed(left, cell(1));
+        assert_eq!(reports.motion(Some(left), cell(2), 0, mode), Some(b"\x1b[<32;3;2M".to_vec()));
+        assert_eq!(reports.release(left, cell(0), 0, mode), Some(b"\x1b[<0;1;2m".to_vec()));
+        assert_eq!(reports.motion(Some(left), cell(3), 0, mode), None);
+        assert_eq!(reports.release(left, cell(4), 0, mode), None);
+        let all = TermMode::MOUSE_MOTION | TermMode::SGR_MOUSE;
+        assert_eq!(reports.motion(Some(left), cell(5), 0, all), Some(b"\x1b[<35;6;2M".to_vec()));
+
+        reports.pressed(left, cell(1));
+        assert_eq!(reports.release(left, cell(300), 0, TermMode::MOUSE_DRAG),
+            Some(b"\x1b[M#\xff\x22".to_vec()));
     }
 
     #[test]

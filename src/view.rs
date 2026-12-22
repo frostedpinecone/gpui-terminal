@@ -412,7 +412,8 @@ pub struct TerminalView {
     /// Writer for sending input to the terminal process
     input: Option<stream::Input>,
     geometry: Rc<Cell<Option<Geometry>>>,
-    last_cell: Option<GridPoint>,
+    mouse_reports: mouse::MouseReports,
+    selecting: bool,
     scroll_remainder: f32,
     pending: Pending,
 
@@ -566,7 +567,8 @@ impl TerminalView {
             focus_handle,
             input: Some(input),
             geometry: Rc::new(Cell::new(None)),
-            last_cell: None,
+            mouse_reports: mouse::MouseReports::default(),
+            selecting: false,
             scroll_remainder: 0.,
             pending: Pending::default(),
             event_rx,
@@ -723,12 +725,13 @@ impl TerminalView {
         self
     }
 
-    fn send(&self, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        if let Some(input) = &self.input
-            && let Err(error) = input.send(bytes)
-        {
+    fn send(&self, bytes: Vec<u8>, cx: &mut Context<Self>) -> bool {
+        let Some(input) = &self.input else { return false };
+        if let Err(error) = input.send(bytes) {
             cx.emit(TerminalEvent::IoError(error.into()));
+            return false;
         }
+        true
     }
 
     fn drain_events(&mut self, cx: &mut Context<Self>) {
@@ -822,15 +825,15 @@ impl TerminalView {
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         let Some((mut point, side)) = self.hit(event.position) else { return };
-        self.last_cell = Some(point);
         let mode = self.state.mode();
         if mode.intersects(TermMode::MOUSE_MODE) {
             if let Some(bytes) = mouse::mouse_button_report(
                 event.button, true, point, modifiers(event.modifiers), mode,
-            ) {
-                self.send(bytes, cx);
+            ) && self.send(bytes, cx) {
+                self.mouse_reports.pressed(event.button, point);
             }
         } else if event.button == MouseButton::Left {
+            self.selecting = true;
             let kind = match event.click_count {
                 1 => SelectionType::Simple,
                 2 => SelectionType::Semantic,
@@ -846,9 +849,12 @@ impl TerminalView {
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.button == MouseButton::Left {
+            self.selecting = false;
+        }
         let Some((point, _)) = self.hit(event.position) else { return };
-        if let Some(bytes) = mouse::mouse_button_report(
-            event.button, false, point, modifiers(event.modifiers), self.state.mode(),
+        if let Some(bytes) = self.mouse_reports.release(
+            event.button, point, modifiers(event.modifiers), self.state.mode(),
         ) {
             self.send(bytes, cx);
         }
@@ -858,14 +864,12 @@ impl TerminalView {
         let Some((mut point, side)) = self.hit(event.position) else { return };
         let mode = self.state.mode();
         if mode.intersects(TermMode::MOUSE_MODE) {
-            if self.last_cell.replace(point) != Some(point)
-                && let Some(bytes) = mouse::motion_report(
-                    event.pressed_button, point, modifiers(event.modifiers), mode,
-                )
-            {
+            if let Some(bytes) = self.mouse_reports.motion(
+                event.pressed_button, point, modifiers(event.modifiers), mode,
+            ) {
                 self.send(bytes, cx);
             }
-        } else if event.pressed_button == Some(MouseButton::Left) {
+        } else if self.selecting && event.pressed_button == Some(MouseButton::Left) {
             self.state.with_term_mut(|term| {
                 point.line.0 -= term.grid().display_offset() as i32;
                 if let Some(selection) = &mut term.selection {
@@ -1041,6 +1045,9 @@ impl Render for TerminalView {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll(cx.listener(Self::on_scroll))
             .child(
