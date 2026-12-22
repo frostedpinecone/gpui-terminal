@@ -9,7 +9,7 @@
 
 This checkout targets GPUI 0.3.0 and uses Alacritty for terminal emulation.
 It includes a standalone Linux demo and the widget used by gpui-ide's
-optional Terminal panel.
+Terminal panel.
 
 <img width="1763" alt="Image" src="https://github.com/user-attachments/assets/713ed2b3-e08d-4ff5-8aeb-2d02660ecf7d" />
 
@@ -36,8 +36,8 @@ Run the demo on X11 or Wayland from this checkout.
 cargo run --locked --bin gpui-terminal
 ```
 
-In gpui-ide, enable the `terminal` feature and press **Alt+F12**. The first
-use starts a shell in the project directory. Hiding the panel keeps it alive.
+In gpui-ide, the default build includes the terminal. Press **Alt+F12**
+to start a shell in the project directory. Hiding the panel keeps it alive.
 
 To embed the widget in another GPUI 0.3 application, pass the host's PTY
 streams and configuration to the view inside a window creation callback.
@@ -63,10 +63,13 @@ host should retain and reap its child separately. Subscribe to
 while hidden. Callbacks that take a window run on the next render.
 
 Subscribe to [`TerminalLink`](src/link.rs) on the view to handle Ctrl+click.
+The widget reads the visible text across soft wraps. It ignores OSC 8
+hyperlink destinations and rejects tokens containing concealed characters.
+Programs that request mouse reporting keep their own Ctrl+click behavior.
+
 The host decides which destinations to open. Resolve file paths against a
 known directory and check that they stay in the project. Locations such as
-`src/main.rs:12:3` use one-based lines and columns. The widget follows
-soft wraps and leaves clicks to programs that request mouse reporting.
+`src/main.rs:12:3` use one-based lines and columns.
 
 ## Configuration
 
