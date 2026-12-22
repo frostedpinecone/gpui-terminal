@@ -497,7 +497,14 @@ impl TerminalRenderer {
                 .map(|col_idx| {
                     let col = Column(col_idx);
                     let point = AlacPoint::new(line, col);
-                    let cell = grid[point].clone();
+                    let mut cell = grid[point].clone();
+                    let selected = content.selection.as_ref().is_some_and(|s| s.contains(point));
+                    if cell.flags.contains(Flags::INVERSE) != selected {
+                        std::mem::swap(&mut cell.fg, &mut cell.bg);
+                    }
+                    if cell.flags.contains(Flags::HIDDEN) {
+                        cell.c = ' ';
+                    }
                     (col_idx, cell)
                 })
                 .collect();

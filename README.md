@@ -19,7 +19,8 @@ optional Terminal panel.
 - 16 ANSI colors, 256-color mode, and 24-bit true color
 - Bold, italic, and underline text styles
 - Keyboard input with application cursor mode (vim/tmux compatible)
-- Scrollback and application mouse reporting
+- Mouse selection, scrollback and application mouse reporting
+- Ctrl+Shift+C to copy and Ctrl+Shift+V to paste, including bracketed paste
 - Optional clipboard write callbacks for OSC 52
 - Dynamic configuration (font size, colors)
 - Bounded input and output queues with background I/O workers
@@ -32,6 +33,9 @@ Run the demo on X11 or Wayland from this checkout.
 ```sh
 cargo run --locked --bin gpui-terminal
 ```
+
+In gpui-ide, enable the `terminal` feature and press **Alt+F12**. The first
+use starts a shell in the project directory. Hiding the panel keeps it alive.
 
 To embed the widget in another GPUI 0.3 application, pass the host's PTY
 streams and configuration to the view inside a window creation callback.
@@ -87,10 +91,6 @@ The output queue holds 32 chunks of up to 4 KiB each. Input over the
 1 MiB or 256-message queue limit is rejected with an I/O event. Nonblocking
 streams let the workers stop when the view is dropped. A blocked system
 call on a generic stream needs the host or peer to unblock it.
-
-## Current Limitations
-
-- Mouse text selection not yet implemented
 
 ## License
 

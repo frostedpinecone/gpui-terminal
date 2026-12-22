@@ -57,7 +57,8 @@ use crate::stream::{self, Output};
 use crate::terminal::{TermDimensions, TerminalState};
 use alacritty_terminal::event::{Event, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::Point as GridPoint;
+use alacritty_terminal::index::{Point as GridPoint, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use gpui::{Edges, *};
@@ -757,37 +758,53 @@ impl TerminalView {
         }
     }
 
-    /// Handle keyboard input events.
-    ///
-    /// Converts GPUI keystrokes to terminal escape sequences and writes them
-    /// to the stdin writer. If a key handler is set and returns true, the event
-    /// is consumed and not sent to the terminal.
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        // Check if key handler wants to consume this event
-        if let Some(ref handler) = self.key_handler
-            && handler(event)
-        {
-            return; // Event consumed by handler
+        if self.key_handler.as_ref().is_some_and(|handler| handler(event)) {
+            cx.stop_propagation();
+            return;
         }
-
-        if let Some(bytes) = keystroke_to_bytes(&event.keystroke, self.state.mode()) {
-            self.state.with_term_mut(|term| term.scroll_display(Scroll::Bottom));
+        let key = &event.keystroke;
+        let mods = key.modifiers;
+        let clipboard = mods.control && mods.shift && !mods.alt && !mods.platform;
+        let mode = self.state.mode();
+        let bytes = if clipboard && key.key.eq_ignore_ascii_case("c") {
+            if let Some(text) = self.state.with_term(|term| term.selection_to_string()) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            cx.stop_propagation();
+            return;
+        } else if clipboard && key.key.eq_ignore_ascii_case("v") {
+            cx.stop_propagation();
+            cx.read_from_clipboard().and_then(|item| item.text()).map(|text| paste(&text, mode))
+        } else {
+            keystroke_to_bytes(key, mode)
+        };
+        if let Some(bytes) = bytes {
+            self.state.with_term_mut(|term| {
+                term.selection = None;
+                term.scroll_display(Scroll::Bottom);
+            });
             self.send(bytes, cx);
+            cx.stop_propagation();
             cx.notify();
         }
     }
 
-    fn hit(&self, position: Point<Pixels>) -> Option<GridPoint> {
+    // Mouse reports use viewport coordinates. Selection anchors include
+    // negative line numbers when the user has scrolled into history.
+    fn hit(&self, position: Point<Pixels>) -> Option<(GridPoint, Side)> {
         let g = self.geometry.get()?;
         let mut point = mouse::pixel_to_cell(position, g.origin, g.width, g.height);
         point.column.0 = point.column.0.min(self.state.cols() - 1);
         point.line.0 = point.line.0.min(self.state.rows() as i32 - 1);
-        Some(point)
+        let x = (position.x - g.origin.x) / g.width;
+        let side = if x < point.column.0 as f32 + 0.5 { Side::Left } else { Side::Right };
+        Some((point, side))
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
-        let Some(point) = self.hit(event.position) else { return };
+        let Some((mut point, side)) = self.hit(event.position) else { return };
         self.last_cell = Some(point);
         let mode = self.state.mode();
         if mode.intersects(TermMode::MOUSE_MODE) {
@@ -796,13 +813,23 @@ impl TerminalView {
             ) {
                 self.send(bytes, cx);
             }
+        } else if event.button == MouseButton::Left {
+            let kind = match event.click_count {
+                1 => SelectionType::Simple,
+                2 => SelectionType::Semantic,
+                _ => SelectionType::Lines,
+            };
+            self.state.with_term_mut(|term| {
+                point.line.0 -= term.grid().display_offset() as i32;
+                term.selection = Some(Selection::new(kind, point, side));
+            });
         }
         cx.stop_propagation();
         cx.notify();
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(point) = self.hit(event.position) else { return };
+        let Some((point, _)) = self.hit(event.position) else { return };
         if let Some(bytes) = mouse::mouse_button_report(
             event.button, false, point, modifiers(event.modifiers), self.state.mode(),
         ) {
@@ -811,7 +838,7 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(point) = self.hit(event.position) else { return };
+        let Some((mut point, side)) = self.hit(event.position) else { return };
         let mode = self.state.mode();
         if mode.intersects(TermMode::MOUSE_MODE) {
             if self.last_cell.replace(point) != Some(point)
@@ -821,12 +848,20 @@ impl TerminalView {
             {
                 self.send(bytes, cx);
             }
+        } else if event.pressed_button == Some(MouseButton::Left) {
+            self.state.with_term_mut(|term| {
+                point.line.0 -= term.grid().display_offset() as i32;
+                if let Some(selection) = &mut term.selection {
+                    selection.update(point, side);
+                }
+            });
+            cx.notify();
         }
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(g) = self.geometry.get() else { return };
-        let Some(point) = self.hit(event.position) else { return };
+        let Some((point, _)) = self.hit(event.position) else { return };
         cx.stop_propagation();
         self.scroll_remainder += event.delta.pixel_delta(g.height).y / g.height;
         let lines = self.scroll_remainder.trunc() as i32;
@@ -928,6 +963,17 @@ fn modifiers(mods: Modifiers) -> u8 {
     mouse::encode_modifiers(mods.shift, mods.alt, mods.control)
 }
 
+fn paste(text: &str, mode: TermMode) -> Vec<u8> {
+    let text = text.replace("\r\n", "\n");
+    if mode.contains(TermMode::BRACKETED_PASTE) {
+        // Embedded escape sequences must not end the paste early.
+        let text = text.replace(['\x1b', '\u{9b}'], "");
+        format!("\x1b[200~{text}\x1b[201~").into_bytes()
+    } else {
+        text.replace('\n', "\r").into_bytes()
+    }
+}
+
 fn query_reply(
     event: Event,
     size: WindowSize,
@@ -968,6 +1014,7 @@ impl Render for TerminalView {
             .size_full()
             .overflow_hidden()
             .bg(renderer.palette.background())
+            .key_context("Terminal")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -1014,8 +1061,8 @@ impl Render for TerminalView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, Dimensions, GpuiEventProxy, Scroll, TermDimensions, TerminalEvent,
-        TerminalState, WindowSize, query_reply};
+    use super::{Config, Dimensions, GpuiEventProxy, Scroll, TermDimensions, TermMode, TerminalEvent,
+        TerminalState, WindowSize, paste, query_reply};
     use crate::ColorPalette;
     use std::sync::mpsc;
 
@@ -1054,5 +1101,13 @@ mod tests {
             assert_eq!(term.renderable_content().display_offset, 2);
             assert_eq!(term.renderable_content().display_iter.next().unwrap().c, '2');
         });
+    }
+
+    #[test]
+    fn paste_respects_application_mode_and_cannot_close_a_bracket_early() {
+        let text = "é\r\n東京\n";
+        assert_eq!(paste(text, TermMode::empty()), "é\r東京\r".as_bytes());
+        assert_eq!(paste(text, TermMode::BRACKETED_PASTE), "\x1b[200~é\n東京\n\x1b[201~".as_bytes());
+        assert_eq!(paste("\x1b[201~", TermMode::BRACKETED_PASTE), b"\x1b[200~[201~\x1b[201~");
     }
 }

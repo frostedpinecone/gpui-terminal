@@ -290,8 +290,9 @@
 //! | Application cursor mode | ✅ Full support |
 //! | Function keys (F1-F12) | ✅ Full support |
 //! | Mouse reporting | Click, motion and wheel in legacy, UTF-8 and SGR modes |
-//! | Mouse selection | 🔄 Planned |
+//! | Mouse selection | Drag, double-click for words, triple-click for lines |
 //! | Scrollback | Mouse wheel with a configurable history limit |
+//! | Keyboard clipboard | Ctrl+Shift+C and Ctrl+Shift+V with bracketed paste |
 //! | Clipboard (OSC 52) | ✅ Callback support |
 //! | Title changes (OSC 0/2) | ✅ Callback support |
 //! | Bell (BEL) | ✅ Callback support |
