@@ -289,7 +289,7 @@
 //! | Keyboard input | ✅ Full support |
 //! | Application cursor mode | ✅ Full support |
 //! | Function keys (F1-F12) | ✅ Full support |
-//! | Mouse click reporting | 🔄 Partial (framework ready) |
+//! | Mouse reporting | Click, motion and wheel in legacy, UTF-8 and SGR modes |
 //! | Mouse selection | 🔄 Planned |
 //! | Scrollback | Mouse wheel with a configurable history limit |
 //! | Clipboard (OSC 52) | ✅ Callback support |

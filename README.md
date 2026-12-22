@@ -19,7 +19,7 @@ optional Terminal panel.
 - 16 ANSI colors, 256-color mode, and 24-bit true color
 - Bold, italic, and underline text styles
 - Keyboard input with application cursor mode (vim/tmux compatible)
-- Mouse wheel scrollback with a configurable history limit
+- Scrollback and application mouse reporting
 - Optional clipboard write callbacks for OSC 52
 - Dynamic configuration (font size, colors)
 - Bounded input and output queues with background I/O workers

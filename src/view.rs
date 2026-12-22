@@ -52,11 +52,13 @@ use crate::colors::ColorPalette;
 use crate::event::{GpuiEventProxy, TerminalEvent};
 use crate::input::keystroke_to_bytes;
 use crate::render::TerminalRenderer;
+use crate::mouse;
 use crate::stream::{self, Output};
 use crate::terminal::{TermDimensions, TerminalState};
 use alacritty_terminal::event::{Event, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::term::Config;
+use alacritty_terminal::index::Point as GridPoint;
+use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use gpui::{Edges, *};
 use std::cell::Cell;
@@ -68,6 +70,7 @@ use std::time::Duration;
 
 #[derive(Clone, Copy)]
 struct Geometry {
+    origin: Point<Pixels>,
     width: Pixels,
     height: Pixels,
 }
@@ -408,6 +411,7 @@ pub struct TerminalView {
     /// Writer for sending input to the terminal process
     input: Option<stream::Input>,
     geometry: Rc<Cell<Option<Geometry>>>,
+    last_cell: Option<GridPoint>,
     scroll_remainder: f32,
     pending: Pending,
 
@@ -542,6 +546,7 @@ impl TerminalView {
             focus_handle,
             input: Some(input),
             geometry: Rc::new(Cell::new(None)),
+            last_cell: None,
             scroll_remainder: 0.,
             pending: Pending::default(),
             event_rx,
@@ -772,55 +777,56 @@ impl TerminalView {
         }
     }
 
-    /// Handle mouse down events.
-    ///
-    /// Currently a placeholder for future mouse selection and interaction support.
-    fn on_mouse_down(
-        &mut self,
-        _event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Request focus when clicking the terminal
+    fn hit(&self, position: Point<Pixels>) -> Option<GridPoint> {
+        let g = self.geometry.get()?;
+        let mut point = mouse::pixel_to_cell(position, g.origin, g.width, g.height);
+        point.column.0 = point.column.0.min(self.state.cols() - 1);
+        point.line.0 = point.line.0.min(self.state.rows() as i32 - 1);
+        Some(point)
+    }
+
+    fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+        let Some(point) = self.hit(event.position) else { return };
+        self.last_cell = Some(point);
+        let mode = self.state.mode();
+        if mode.intersects(TermMode::MOUSE_MODE) {
+            if let Some(bytes) = mouse::mouse_button_report(
+                event.button, true, point, modifiers(event.modifiers), mode,
+            ) {
+                self.send(bytes, cx);
+            }
+        }
+        cx.stop_propagation();
         cx.notify();
-
-        // TODO: Implement mouse selection
-        // - Convert pixel coordinates to cell coordinates
-        // - Start selection at clicked cell
-        // - Send mouse reports if mouse tracking is enabled
     }
 
-    /// Handle mouse up events.
-    ///
-    /// Currently a placeholder for future mouse selection support.
-    fn on_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        // TODO: Implement mouse selection
-        // - End selection at released cell
-        // - Copy selection to clipboard if configured
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(point) = self.hit(event.position) else { return };
+        if let Some(bytes) = mouse::mouse_button_report(
+            event.button, false, point, modifiers(event.modifiers), self.state.mode(),
+        ) {
+            self.send(bytes, cx);
+        }
     }
 
-    /// Handle mouse move events.
-    ///
-    /// Currently a placeholder for future mouse selection support.
-    fn on_mouse_move(
-        &mut self,
-        _event: &MouseMoveEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        // TODO: Implement mouse selection
-        // - Update selection range while dragging
-        // - Send mouse motion reports if mouse tracking is enabled
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(point) = self.hit(event.position) else { return };
+        let mode = self.state.mode();
+        if mode.intersects(TermMode::MOUSE_MODE) {
+            if self.last_cell.replace(point) != Some(point)
+                && let Some(bytes) = mouse::motion_report(
+                    event.pressed_button, point, modifiers(event.modifiers), mode,
+                )
+            {
+                self.send(bytes, cx);
+            }
+        }
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(g) = self.geometry.get() else { return };
+        let Some(point) = self.hit(event.position) else { return };
         cx.stop_propagation();
         self.scroll_remainder += event.delta.pixel_delta(g.height).y / g.height;
         let lines = self.scroll_remainder.trunc() as i32;
@@ -828,8 +834,18 @@ impl TerminalView {
         if lines == 0 {
             return;
         }
-        self.state.with_term_mut(|term| term.scroll_display(Scroll::Delta(lines)));
-        cx.notify();
+        let mode = self.state.mode();
+        if let Some(bytes) = mouse::scroll_report(lines, point, modifiers(event.modifiers), mode) {
+            let count = if mode.intersects(TermMode::MOUSE_MODE) {
+                lines.unsigned_abs().min(32) as usize
+            } else {
+                1
+            };
+            self.send(bytes.repeat(count), cx);
+        } else if !mode.intersects(TermMode::MOUSE_MODE) {
+            self.state.with_term_mut(|term| term.scroll_display(Scroll::Delta(lines)));
+            cx.notify();
+        }
     }
 
     /// Get the current terminal dimensions.
@@ -908,6 +924,10 @@ impl TerminalView {
 
 }
 
+fn modifiers(mods: Modifiers) -> u8 {
+    mouse::encode_modifiers(mods.shift, mods.alt, mods.control)
+}
+
 fn query_reply(
     event: Event,
     size: WindowSize,
@@ -951,7 +971,11 @@ impl Render for TerminalView {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll(cx.listener(Self::on_scroll))
             .child(
@@ -960,6 +984,7 @@ impl Render for TerminalView {
                     move |bounds, _, window, cx| {
                         renderer.measure_cell(window);
                         geometry.set(Some(Geometry {
+                            origin: bounds.origin + point(padding.left, padding.top),
                             width: renderer.cell_width,
                             height: renderer.cell_height,
                         }));

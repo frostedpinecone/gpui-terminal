@@ -3,14 +3,14 @@
 //! This module provides utilities for mouse interaction with the terminal:
 //!
 //! - [`pixel_to_cell`]: Convert pixel coordinates to grid coordinates
-//! - [`mouse_button_report`]: Generate SGR mouse report sequences
+//! - [`mouse_button_report`]: Generate legacy, UTF-8 or SGR mouse reports
 //! - [`scroll_report`]: Handle scroll wheel events
 //! - [`Selection`]: Text selection data structure
 //!
 //! # Mouse Reporting (SGR 1006)
 //!
 //! When mouse tracking is enabled, the terminal sends escape sequences to
-//! the application. This module uses the SGR (1006) format:
+//! the application. Applications that enable mode 1006 receive SGR reports.
 //!
 //! ```text
 //! ESC [ < button ; column ; row M   (button press)
@@ -69,7 +69,7 @@
 //!
 //! // Generate mouse report for left click
 //! let point = Point::new(Line(5), Column(10));
-//! let mode = TermMode::MOUSE_REPORT_CLICK;
+//! let mode = TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
 //! let bytes = mouse_button_report(MouseButton::Left, true, point, 0, mode);
 //! ```
 
@@ -220,11 +220,11 @@ pub fn selection_type_from_clicks(click_count: usize) -> SelectionType {
     }
 }
 
-/// Generate mouse button report escape sequence for SGR mode.
+/// Generate a mouse button report using the application's active encoding.
 ///
 /// This function generates the escape sequence that should be sent to the
-/// terminal application when mouse reporting is enabled. The sequence follows
-/// the SGR (1006) mouse tracking format.
+/// terminal application when mouse reporting is enabled. Without SGR or
+/// UTF-8 mode, coordinates must fit the legacy byte encoding.
 ///
 /// # Arguments
 ///
@@ -256,7 +256,7 @@ pub fn selection_type_from_clicks(click_count: usize) -> SelectionType {
 /// use gpui_terminal::mouse::mouse_button_report;
 ///
 /// let point = Point::new(Line(5), Column(10));
-/// let mode = TermMode::MOUSE_REPORT_CLICK;
+/// let mode = TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
 ///
 /// let bytes = mouse_button_report(MouseButton::Left, true, point, 0, mode);
 /// assert!(bytes.is_some());
@@ -268,35 +268,55 @@ pub fn mouse_button_report(
     modifiers: u8,
     mode: TermMode,
 ) -> Option<Vec<u8>> {
-    // Check if mouse reporting is enabled
-    if !mode
-        .intersects(TermMode::MOUSE_REPORT_CLICK | TermMode::MOUSE_MOTION | TermMode::MOUSE_DRAG)
-    {
+    if !mode.intersects(TermMode::MOUSE_MODE) {
         return None;
     }
-
-    // Encode button number
-    let button_code = match button {
+    let code = match button {
         MouseButton::Left => 0,
         MouseButton::Middle => 1,
         MouseButton::Right => 2,
-        _ => return None, // Ignore other buttons
+        _ => return None,
     };
+    report(code | modifiers, pressed, point, mode)
+}
 
-    // Add modifier bits
-    // Bit 2: Shift, Bit 3: Alt, Bit 4: Control
-    let button_value = button_code | modifiers;
+pub(crate) fn motion_report(
+    button: Option<MouseButton>,
+    point: AlacPoint,
+    modifiers: u8,
+    mode: TermMode,
+) -> Option<Vec<u8>> {
+    if mode.contains(TermMode::MOUSE_MOTION)
+        || (button.is_some() && mode.contains(TermMode::MOUSE_DRAG))
+    {
+        match button {
+            Some(button) => mouse_button_report(button, true, point, modifiers | 32, mode),
+            None => report(35 | modifiers, true, point, mode),
+        }
+    } else {
+        None
+    }
+}
 
-    // SGR format uses 1-based indexing
+fn report(code: u8, pressed: bool, point: AlacPoint, mode: TermMode) -> Option<Vec<u8>> {
     let col = point.column.0 + 1;
-    let row = point.line.0 + 1;
-
-    // SGR format: ESC [ < button ; col ; row M/m
-    // M for press, m for release
-    let action = if pressed { b'M' } else { b'm' };
-
-    let sequence = format!("\x1b[<{};{};{}{}", button_value, col, row, action as char);
-    Some(sequence.into_bytes())
+    let row = usize::try_from(point.line.0).ok()? + 1;
+    if mode.contains(TermMode::SGR_MOUSE) {
+        let action = if pressed { 'M' } else { 'm' };
+        return Some(format!("\x1b[<{code};{col};{row}{action}").into_bytes());
+    }
+    // X10 encodes a release as button 3 and offsets each value by 32.
+    let mut bytes = b"\x1b[M".to_vec();
+    bytes.push(32 + if pressed { code } else { code | 3 });
+    for value in [col, row] {
+        if mode.contains(TermMode::UTF8_MOUSE) && value <= 2015 {
+            let ch = char::from_u32((value + 32) as u32)?;
+            bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+        } else {
+            bytes.push(u8::try_from(value + 32).ok()?);
+        }
+    }
+    Some(bytes)
 }
 
 /// Generate scroll wheel report escape sequence.
@@ -327,7 +347,7 @@ pub fn mouse_button_report(
 /// use gpui_terminal::mouse::scroll_report;
 ///
 /// let point = Point::new(Line(5), Column(10));
-/// let mode = TermMode::MOUSE_REPORT_CLICK;
+/// let mode = TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
 ///
 /// let bytes = scroll_report(3, point, 0, mode);
 /// assert!(bytes.is_some());
@@ -338,20 +358,9 @@ pub fn scroll_report(
     modifiers: u8,
     mode: TermMode,
 ) -> Option<Vec<u8>> {
-    // If mouse reporting is enabled, send mouse wheel events
-    if mode.intersects(TermMode::MOUSE_REPORT_CLICK | TermMode::MOUSE_MOTION | TermMode::MOUSE_DRAG)
-    {
-        // Button codes for scroll: 64 = wheel up, 65 = wheel down
-        let button_code = if delta > 0 { 64 } else { 65 };
-        let button_value = button_code | modifiers;
-
-        // SGR format uses 1-based indexing
-        let col = point.column.0 + 1;
-        let row = point.line.0 + 1;
-
-        // Mouse wheel events are always "pressed" (M), never released
-        let sequence = format!("\x1b[<{};{};{}M", button_value, col, row);
-        return Some(sequence.into_bytes());
+    if mode.intersects(TermMode::MOUSE_MODE) {
+        let button = if delta > 0 { 64 } else { 65 };
+        return report(button | modifiers, true, point, mode);
     }
 
     // If in alternate screen mode but no mouse reporting, send arrow keys
@@ -563,9 +572,22 @@ mod tests {
     }
 
     #[test]
+    fn motion_and_release_follow_the_requested_encoding() {
+        let point = AlacPoint::new(Line(1), Column(2));
+        let mode = TermMode::MOUSE_DRAG;
+        assert_eq!(mouse_button_report(MouseButton::Left, false, point, 0, mode),
+            Some(b"\x1b[M##\"".to_vec()));
+        assert_eq!(motion_report(None, point, 0, mode), None);
+        assert_eq!(motion_report(Some(MouseButton::Right), point, 8, mode | TermMode::SGR_MOUSE),
+            Some(b"\x1b[<42;3;2M".to_vec()));
+        assert_eq!(motion_report(None, point, 0, TermMode::MOUSE_MOTION | TermMode::SGR_MOUSE),
+            Some(b"\x1b[<35;3;2M".to_vec()));
+    }
+
+    #[test]
     fn test_mouse_button_report_left_click() {
         let point = AlacPoint::new(Line(5), Column(10));
-        let mode = TermMode::MOUSE_REPORT_CLICK;
+        let mode = TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
 
         let bytes = mouse_button_report(MouseButton::Left, true, point, 0, mode);
         assert!(bytes.is_some());
@@ -580,7 +602,7 @@ mod tests {
     #[test]
     fn test_mouse_button_report_right_release() {
         let point = AlacPoint::new(Line(0), Column(0));
-        let mode = TermMode::MOUSE_REPORT_CLICK;
+        let mode = TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
 
         let bytes = mouse_button_report(MouseButton::Right, false, point, 0, mode);
         assert!(bytes.is_some());
@@ -593,7 +615,7 @@ mod tests {
     #[test]
     fn test_mouse_button_report_with_modifiers() {
         let point = AlacPoint::new(Line(0), Column(0));
-        let mode = TermMode::MOUSE_REPORT_CLICK;
+        let mode = TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
         let modifiers = encode_modifiers(true, true, true); // Shift + Alt + Ctrl = 28
 
         let bytes = mouse_button_report(MouseButton::Left, true, point, modifiers, mode);
@@ -616,7 +638,7 @@ mod tests {
     #[test]
     fn test_scroll_report_mouse_mode() {
         let point = AlacPoint::new(Line(5), Column(10));
-        let mode = TermMode::MOUSE_REPORT_CLICK;
+        let mode = TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
 
         // Scroll up
         let bytes = scroll_report(3, point, 0, mode);
