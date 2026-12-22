@@ -19,6 +19,7 @@ optional Terminal panel.
 - 16 ANSI colors, 256-color mode, and 24-bit true color
 - Bold, italic, and underline text styles
 - Keyboard input with application cursor mode (vim/tmux compatible)
+- Mouse wheel scrollback with a configurable history limit
 - Optional clipboard write callbacks for OSC 52
 - Dynamic configuration (font size, colors)
 - Bounded input and output queues with background I/O workers
@@ -57,6 +58,8 @@ while hidden. Callbacks that take a window run on the next render.
 
 ## Configuration
 
+Set the initial dimensions, history limit, font and colours together.
+
 ```rust
 let colors = ColorPalette::builder()
     .background(0x16, 0x16, 0x17)
@@ -88,7 +91,6 @@ call on a generic stream needs the host or peer to unblock it.
 ## Current Limitations
 
 - Mouse text selection not yet implemented
-- No scrollback navigation
 
 ## License
 

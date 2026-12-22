@@ -462,7 +462,9 @@ impl TerminalRenderer {
         let grid = term.grid();
         let num_lines = grid.screen_lines();
         let num_cols = grid.columns();
-        let colors = term.colors();
+        let content = term.renderable_content();
+        let colors = content.colors;
+        let cursor = content.cursor;
 
         // Calculate default background color
         let default_bg = self.palette.resolve(
@@ -488,7 +490,7 @@ impl TerminalRenderer {
 
         // Iterate over visible lines
         for line_idx in 0..num_lines {
-            let line = Line(line_idx as i32);
+            let line = Line(line_idx as i32 - content.display_offset as i32);
 
             // Collect cells for this line
             let cells: Vec<(usize, Cell)> = (0..num_cols)
@@ -722,9 +724,12 @@ impl TerminalRenderer {
         }
 
         // Paint cursor
-        let cursor_point = grid.cursor.point;
-        let cursor_x = origin.x + self.cell_width * (cursor_point.column.0 as f32);
-        let cursor_y = origin.y + self.cell_height * (cursor_point.line.0 as f32);
+        let row = cursor.point.line.0 + content.display_offset as i32;
+        if row < 0 || row >= num_lines as i32 {
+            return;
+        }
+        let cursor_x = origin.x + self.cell_width * cursor.point.column.0 as f32;
+        let cursor_y = origin.y + self.cell_height * row as f32;
 
         let cursor_color = self.palette.resolve(
             Color::Named(alacritty_terminal::vte::ansi::NamedColor::Cursor),

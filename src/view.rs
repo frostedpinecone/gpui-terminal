@@ -55,7 +55,8 @@ use crate::render::TerminalRenderer;
 use crate::stream::{self, Output};
 use crate::terminal::{TermDimensions, TerminalState};
 use alacritty_terminal::event::{Event, WindowSize};
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::term::Config;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use gpui::{Edges, *};
 use std::cell::Cell;
@@ -407,6 +408,7 @@ pub struct TerminalView {
     /// Writer for sending input to the terminal process
     input: Option<stream::Input>,
     geometry: Rc<Cell<Option<Geometry>>>,
+    scroll_remainder: f32,
     pending: Pending,
 
     /// Receiver for terminal events from the event proxy
@@ -483,7 +485,12 @@ impl TerminalView {
         let event_proxy = GpuiEventProxy::new(event_tx);
 
         // Create terminal state
-        let state = TerminalState::new(config.cols, config.rows, event_proxy);
+        let state = TerminalState::with_config(
+            config.cols,
+            config.rows,
+            event_proxy,
+            Config { scrolling_history: config.scrollback, ..Default::default() },
+        );
 
         // Create renderer with font settings and color palette
         let renderer = TerminalRenderer::new(
@@ -535,6 +542,7 @@ impl TerminalView {
             focus_handle,
             input: Some(input),
             geometry: Rc::new(Cell::new(None)),
+            scroll_remainder: 0.,
             pending: Pending::default(),
             event_rx,
             config,
@@ -758,7 +766,9 @@ impl TerminalView {
         }
 
         if let Some(bytes) = keystroke_to_bytes(&event.keystroke, self.state.mode()) {
+            self.state.with_term_mut(|term| term.scroll_display(Scroll::Bottom));
             self.send(bytes, cx);
+            cx.notify();
         }
     }
 
@@ -809,18 +819,17 @@ impl TerminalView {
         // - Send mouse motion reports if mouse tracking is enabled
     }
 
-    /// Handle scroll events.
-    ///
-    /// Currently a placeholder for future scrollback support.
-    fn on_scroll(
-        &mut self,
-        _event: &ScrollEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        // TODO: Implement scrollback
-        // - Scroll the terminal display up/down
-        // - Send scroll reports if alternate screen is not active
+    fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(g) = self.geometry.get() else { return };
+        cx.stop_propagation();
+        self.scroll_remainder += event.delta.pixel_delta(g.height).y / g.height;
+        let lines = self.scroll_remainder.trunc() as i32;
+        self.scroll_remainder = self.scroll_remainder.fract();
+        if lines == 0 {
+            return;
+        }
+        self.state.with_term_mut(|term| term.scroll_display(Scroll::Delta(lines)));
+        cx.notify();
     }
 
     /// Get the current terminal dimensions.
@@ -877,6 +886,13 @@ impl TerminalView {
     /// * `config` - The new configuration to apply
     /// * `cx` - The context for triggering a repaint
     pub fn update_config(&mut self, config: TerminalConfig, cx: &mut Context<Self>) {
+        if self.config.scrollback != config.scrollback {
+            self.state.with_term_mut(|term| term.set_options(Config {
+                scrolling_history: config.scrollback,
+                ..Default::default()
+            }));
+            self.drain_events(cx);
+        }
         // Update renderer with new font settings and palette
         self.renderer.font_family = config.font_family.clone();
         self.renderer.font_size = config.font_size;
@@ -973,7 +989,8 @@ impl Render for TerminalView {
 
 #[cfg(test)]
 mod tests {
-    use super::{GpuiEventProxy, TermDimensions, TerminalEvent, TerminalState, WindowSize, query_reply};
+    use super::{Config, Dimensions, GpuiEventProxy, Scroll, TermDimensions, TerminalEvent,
+        TerminalState, WindowSize, query_reply};
     use crate::ColorPalette;
     use std::sync::mpsc;
 
@@ -997,5 +1014,20 @@ mod tests {
             "\x1b[1;4R", "\x1b[?6c", "\x1b[4;160;320t", "\x1b[8;10;40t",
             "\x1b]10;rgb:0101/0202/0303\x07", "\x1b]4;2;rgb:abab/cdcd/efef\x07",
         ]);
+    }
+
+    #[test]
+    fn history_stops_at_configured_limit_on_a_narrow_grid() {
+        let (tx, _) = mpsc::channel();
+        let mut state = TerminalState::with_config(1, 2, GpuiEventProxy::new(tx),
+            Config { scrolling_history: 2, ..Default::default() });
+        assert_eq!(state.cols(), 2);
+        state.process_bytes(b"1\r\n2\r\n3\r\n4\r\n5");
+        state.with_term_mut(|term| {
+            term.scroll_display(Scroll::Delta(10));
+            assert_eq!(term.grid().history_size(), 2);
+            assert_eq!(term.renderable_content().display_offset, 2);
+            assert_eq!(term.renderable_content().display_iter.next().unwrap().c, '2');
+        });
     }
 }
