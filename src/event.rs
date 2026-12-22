@@ -25,8 +25,7 @@
 //! | `Event::ChildExit(_)` | `Exit` | Child process exited |
 //! | `Event::ResetTitle` | `Title("")` | Reset to empty title |
 //!
-//! Events like `MouseCursorDirty`, `PtyWrite`, and `CursorBlinkingChange` are
-//! ignored as they're handled internally or not needed for GPUI integration.
+//! The view answers PTY, color and size requests as soon as it parses them.
 //!
 //! # Example
 //!
@@ -66,6 +65,9 @@ pub enum TerminalEvent {
 
     /// The terminal wants to load data from the clipboard.
     ClipboardLoad,
+
+    /// A protocol reply or query for the view to handle.
+    Request(Event),
 
     /// A stream operation failed or the input queue filled up.
     IoError(String),
@@ -147,14 +149,8 @@ impl EventListener for GpuiEventProxy {
             }
             // Ignore events we don't care about
             Event::MouseCursorDirty => {}
-            Event::PtyWrite(ref _data) => {
-                // This is handled internally by alacritty
-            }
-            Event::ColorRequest(ref _index, ref _format) => {
-                // Color requests are not commonly used
-            }
-            Event::TextAreaSizeRequest(ref _format) => {
-                // Text area size requests are handled internally
+            Event::PtyWrite(_) | Event::ColorRequest(_, _) | Event::TextAreaSizeRequest(_) => {
+                self.send(TerminalEvent::Request(event));
             }
             Event::CursorBlinkingChange => {
                 // Cursor blinking changes could be handled if needed

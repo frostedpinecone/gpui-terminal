@@ -129,7 +129,8 @@
 //!    which processes them through the VTE parser and notifies GPUI to repaint.
 //!
 //! 2. **Input to PTY**: Keyboard events are converted to terminal escape sequences
-//!    by the [`input`] module. A worker writes these bytes to the PTY in order.
+//!    by the [`input`] module. A worker writes these bytes and terminal query
+//!    replies to the PTY in order.
 //!
 //! 3. **Rendering**: On each paint, [`TerminalRenderer`] reads the terminal grid,
 //!    batches cells with identical styling, and draws backgrounds, text, and cursor.

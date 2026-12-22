@@ -53,15 +53,26 @@ use crate::event::{GpuiEventProxy, TerminalEvent};
 use crate::input::keystroke_to_bytes;
 use crate::render::TerminalRenderer;
 use crate::stream::{self, Output};
-use crate::terminal::TerminalState;
+use crate::terminal::{TermDimensions, TerminalState};
+use alacritty_terminal::event::{Event, WindowSize};
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use gpui::{Edges, *};
+use std::cell::Cell;
 use std::io::{Read, Write};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
+#[derive(Clone, Copy)]
+struct Geometry {
+    width: Pixels,
+    height: Pixels,
+}
+
 // Window callbacks require a paint. Retain at most the latest value of each
-// while hidden. GPUI subscribers receive events immediately.
+// while hidden. GPUI subscribers and protocol replies run immediately.
 #[derive(Default)]
 struct Pending {
     bell: bool,
@@ -395,6 +406,7 @@ pub struct TerminalView {
 
     /// Writer for sending input to the terminal process
     input: Option<stream::Input>,
+    geometry: Rc<Cell<Option<Geometry>>>,
     pending: Pending,
 
     /// Receiver for terminal events from the event proxy
@@ -522,6 +534,7 @@ impl TerminalView {
             renderer,
             focus_handle,
             input: Some(input),
+            geometry: Rc::new(Cell::new(None)),
             pending: Pending::default(),
             event_rx,
             config,
@@ -688,6 +701,22 @@ impl TerminalView {
     fn drain_events(&mut self, cx: &mut Context<Self>) {
         while let Ok(event) = self.event_rx.try_recv() {
             match event {
+                TerminalEvent::Request(request) => {
+                    let geometry = self.geometry.get();
+                    let size = WindowSize {
+                        num_cols: self.state.cols() as u16,
+                        num_lines: self.state.rows() as u16,
+                        cell_width: f32::from(geometry.map_or(self.renderer.cell_width, |g| g.width)).round() as u16,
+                        cell_height: f32::from(geometry.map_or(self.renderer.cell_height, |g| g.height)).round() as u16,
+                    };
+                    let reply = self.state.with_term(|term| {
+                        query_reply(request, size, &self.renderer.palette, term.colors())
+                    });
+                    if let Some(reply) = reply {
+                        self.send(reply.into_bytes(), cx);
+                    }
+                    continue;
+                }
                 TerminalEvent::Bell => self.pending.bell = true,
                 TerminalEvent::Title(ref title) => self.pending.title = Some(title.clone()),
                 TerminalEvent::ClipboardStore(ref text) => self.pending.clipboard = Some(text.clone()),
@@ -800,7 +829,7 @@ impl TerminalView {
     ///
     /// A tuple of (columns, rows).
     pub fn dimensions(&self) -> (usize, usize) {
-        (self.state.cols(), self.state.rows())
+        self.state.with_term(|term| (term.columns(), term.screen_lines()))
     }
 
     /// Resize the terminal to new dimensions.
@@ -814,6 +843,10 @@ impl TerminalView {
     /// * `rows` - New number of rows
     pub fn resize(&mut self, cols: usize, rows: usize) {
         self.state.resize(cols, rows);
+        if let Some(callback) = &self.resize_callback {
+            let (cols, rows) = self.dimensions();
+            callback(cols, rows);
+        }
     }
 
     /// Get the current terminal configuration.
@@ -857,19 +890,30 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// Calculate terminal dimensions from pixel bounds and cell size.
-    ///
-    /// Helper method to determine how many columns and rows fit in the given bounds.
-    #[allow(dead_code)]
-    fn calculate_dimensions(&self, bounds: Bounds<Pixels>) -> (usize, usize) {
-        let width_f32: f32 = bounds.size.width.into();
-        let height_f32: f32 = bounds.size.height.into();
-        let cell_width_f32: f32 = self.renderer.cell_width.into();
-        let cell_height_f32: f32 = self.renderer.cell_height.into();
+}
 
-        let cols = ((width_f32 / cell_width_f32) as usize).max(1);
-        let rows = ((height_f32 / cell_height_f32) as usize).max(1);
-        (cols, rows)
+fn query_reply(
+    event: Event,
+    size: WindowSize,
+    palette: &ColorPalette,
+    colors: &alacritty_terminal::term::color::Colors,
+) -> Option<String> {
+    match event {
+        Event::PtyWrite(reply) => Some(reply),
+        Event::TextAreaSizeRequest(format) => Some(format(size)),
+        Event::ColorRequest(index, format) => {
+            let color = match index {
+                0..=255 => Color::Indexed(index as u8),
+                i if i == NamedColor::Foreground as usize => Color::Named(NamedColor::Foreground),
+                i if i == NamedColor::Background as usize => Color::Named(NamedColor::Background),
+                i if i == NamedColor::Cursor as usize => Color::Named(NamedColor::Cursor),
+                _ => return None,
+            };
+            let rgb = palette.resolve(color, colors).to_rgb();
+            let component = |value: f32| (value * 255.).round() as u8;
+            Some(format(Rgb { r: component(rgb.r), g: component(rgb.g), b: component(rgb.b) }))
+        }
+        _ => None,
     }
 }
 
@@ -878,15 +922,16 @@ impl Render for TerminalView {
         // Process any pending events
         self.process_events(window, cx);
 
-        // Get terminal state and renderer for rendering
-        let state_arc = self.state.term_arc();
-        let renderer = self.renderer.clone();
+        let state = self.state.term_arc();
+        let mut renderer = self.renderer.clone();
+        let geometry = self.geometry.clone();
         let resize_callback = self.resize_callback.clone();
         let padding = self.config.padding;
 
         div()
             .size_full()
-            .bg(rgb(0x1e1e1e))
+            .overflow_hidden()
+            .bg(renderer.palette.background())
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -895,65 +940,30 @@ impl Render for TerminalView {
             .on_scroll(cx.listener(Self::on_scroll))
             .child(
                 canvas(
-                    move |bounds, _window, _cx| bounds,
+                    |_, _, _| (),
                     move |bounds, _, window, cx| {
-                        use alacritty_terminal::grid::Dimensions;
-
-                        // Measure actual cell dimensions from the font
-                        let mut measured_renderer = renderer.clone();
-                        measured_renderer.measure_cell(window);
-
-                        // Calculate available space after padding
-                        let available_width: f32 =
-                            (bounds.size.width - padding.left - padding.right).into();
-                        let available_height: f32 =
-                            (bounds.size.height - padding.top - padding.bottom).into();
-                        let cell_width_f32: f32 = measured_renderer.cell_width.into();
-                        let cell_height_f32: f32 = measured_renderer.cell_height.into();
-
-                        let cols = ((available_width / cell_width_f32) as usize).max(1);
-                        let rows = ((available_height / cell_height_f32) as usize).max(1);
-
-                        // Helper struct implementing Dimensions for resize
-                        struct TermSize {
-                            cols: usize,
-                            rows: usize,
-                        }
-                        impl Dimensions for TermSize {
-                            fn total_lines(&self) -> usize {
-                                self.rows
-                            }
-                            fn screen_lines(&self) -> usize {
-                                self.rows
-                            }
-                            fn columns(&self) -> usize {
-                                self.cols
-                            }
-                            fn last_column(&self) -> alacritty_terminal::index::Column {
-                                alacritty_terminal::index::Column(self.cols.saturating_sub(1))
-                            }
-                            fn bottommost_line(&self) -> alacritty_terminal::index::Line {
-                                alacritty_terminal::index::Line(self.rows as i32 - 1)
-                            }
-                            fn topmost_line(&self) -> alacritty_terminal::index::Line {
-                                alacritty_terminal::index::Line(0)
-                            }
-                        }
-
-                        // Resize terminal if dimensions changed
-                        let mut term = state_arc.lock();
-                        let current_cols = term.columns();
-                        let current_rows = term.screen_lines();
-                        if cols != current_cols || rows != current_rows {
-                            // Notify the PTY about the resize
-                            if let Some(ref callback) = resize_callback {
+                        renderer.measure_cell(window);
+                        geometry.set(Some(Geometry {
+                            width: renderer.cell_width,
+                            height: renderer.cell_height,
+                        }));
+                        let width = bounds.size.width - padding.left - padding.right;
+                        let height = bounds.size.height - padding.top - padding.bottom;
+                        let size = TermDimensions::new(
+                            (width / renderer.cell_width) as usize,
+                            (height / renderer.cell_height) as usize,
+                        );
+                        let (cols, rows) = (size.columns(), size.screen_lines());
+                        let mut term = state.lock();
+                        if cols != term.columns() || rows != term.screen_lines() {
+                            term.resize(size);
+                            drop(term);
+                            if let Some(callback) = &resize_callback {
                                 callback(cols, rows);
                             }
-                            term.resize(TermSize { cols, rows });
+                            term = state.lock();
                         }
-
-                        // Paint the terminal with measured dimensions
-                        measured_renderer.paint(bounds, padding, &term, window, cx);
+                        renderer.paint(bounds, padding, &term, window, cx);
                     },
                 )
                 .size_full(),
@@ -961,5 +971,31 @@ impl Render for TerminalView {
     }
 }
 
-// Tests are omitted due to macro expansion issues with the test attribute
-// in this configuration. Integration tests can be added separately.
+#[cfg(test)]
+mod tests {
+    use super::{GpuiEventProxy, TermDimensions, TerminalEvent, TerminalState, WindowSize, query_reply};
+    use crate::ColorPalette;
+    use std::sync::mpsc;
+
+    #[test]
+    fn queries_follow_canvas_resizes_and_palette_changes() {
+        let (tx, rx) = mpsc::channel();
+        let mut state = TerminalState::new(80, 24, GpuiEventProxy::new(tx));
+        state.with_term_mut(|term| term.resize(TermDimensions::new(40, 10)));
+        assert_eq!((state.cols(), state.rows()), (40, 10));
+        let size = WindowSize { num_lines: 10, num_cols: 40, cell_width: 8, cell_height: 16 };
+        let palette = ColorPalette::builder().foreground(1, 2, 3).build();
+        state.process_bytes(b"abc\x1b[6n\x1b[c\x1b[14t\x1b[18t\x1b]10;?\x07");
+        state.process_bytes(b"\x1b]4;2;#abcdef\x07\x1b]4;2;?\x07");
+        let replies: Vec<_> = rx.try_iter().filter_map(|event| match event {
+            TerminalEvent::Request(request) => state.with_term(|term| {
+                query_reply(request, size, &palette, term.colors())
+            }),
+            _ => None,
+        }).collect();
+        assert_eq!(replies, [
+            "\x1b[1;4R", "\x1b[?6c", "\x1b[4;160;320t", "\x1b[8;10;40t",
+            "\x1b]10;rgb:0101/0202/0303\x07", "\x1b]4;2;rgb:abab/cdcd/efef\x07",
+        ]);
+    }
+}

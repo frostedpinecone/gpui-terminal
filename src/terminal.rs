@@ -52,16 +52,16 @@ use parking_lot::Mutex;
 use std::sync::Arc;
 
 /// Simple dimensions implementation for terminal initialization.
-struct TermDimensions {
+pub(crate) struct TermDimensions {
     columns: usize,
     screen_lines: usize,
 }
 
 impl TermDimensions {
-    fn new(columns: usize, screen_lines: usize) -> Self {
+    pub(crate) fn new(columns: usize, screen_lines: usize) -> Self {
         Self {
-            columns,
-            screen_lines,
+            columns: columns.max(alacritty_terminal::term::MIN_COLUMNS),
+            screen_lines: screen_lines.max(alacritty_terminal::term::MIN_SCREEN_LINES),
         }
     }
 }
@@ -126,12 +126,6 @@ pub struct TerminalState {
 
     /// VTE parser for converting byte streams into terminal actions.
     parser: Processor,
-
-    /// Number of columns in the terminal.
-    cols: usize,
-
-    /// Number of rows (lines) in the terminal.
-    rows: usize,
 }
 
 impl TerminalState {
@@ -175,8 +169,6 @@ impl TerminalState {
         Self {
             term: Arc::new(Mutex::new(term)),
             parser,
-            cols,
-            rows,
         }
     }
 
@@ -231,9 +223,6 @@ impl TerminalState {
     /// terminal.resize(120, 30);
     /// ```
     pub fn resize(&mut self, cols: usize, rows: usize) {
-        self.cols = cols;
-        self.rows = rows;
-
         let mut term = self.term.lock();
 
         // Create dimensions for the resize
@@ -348,7 +337,7 @@ impl TerminalState {
     ///
     /// The current number of columns.
     pub fn cols(&self) -> usize {
-        self.cols
+        self.term.lock().columns()
     }
 
     /// Get the number of rows in the terminal.
@@ -357,7 +346,7 @@ impl TerminalState {
     ///
     /// The current number of rows.
     pub fn rows(&self) -> usize {
-        self.rows
+        self.term.lock().screen_lines()
     }
 
     /// Get a cloned reference to the underlying terminal Arc.
