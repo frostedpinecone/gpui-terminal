@@ -92,6 +92,19 @@ The output queue holds 32 chunks of up to 4 KiB each. Input over the
 streams let the workers stop when the view is dropped. A blocked system
 call on a generic stream needs the host or peer to unblock it.
 
+## Clipboard tests
+
+The default test suite leaves the desktop clipboard alone. On Linux, run
+the [clipboard check](tests/clipboard_x11.rs) on a private X11 display
+with Xvfb, `xvfb-run` with `-d` support, `xauth`, `timeout` and `xclip`.
+
+```sh
+cargo test --locked --test clipboard_x11 -- --ignored
+```
+
+The check requires one passing test. A missing display or reader leaves
+clipboard behavior untested and makes the command fail.
+
 ## License
 
 MIT OR Apache-2.0
