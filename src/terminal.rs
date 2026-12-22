@@ -52,6 +52,7 @@ use parking_lot::Mutex;
 use std::sync::Arc;
 
 /// Simple dimensions implementation for terminal initialization.
+#[derive(Clone, Copy)]
 pub(crate) struct TermDimensions {
     columns: usize,
     screen_lines: usize,
@@ -124,6 +125,10 @@ pub struct TerminalState {
     /// The underlying alacritty terminal emulator.
     term: Arc<Mutex<Term<GpuiEventProxy>>>,
 
+    // A callback already holds the terminal lock. Keep the last observed
+    // size separately so a nested dimension read never waits for that lock.
+    last_size: Mutex<TermDimensions>,
+
     /// VTE parser for converting byte streams into terminal actions.
     parser: Processor,
 }
@@ -174,6 +179,7 @@ impl TerminalState {
 
         Self {
             term: Arc::new(Mutex::new(term)),
+            last_size: Mutex::new(dimensions),
             parser,
         }
     }
@@ -229,13 +235,7 @@ impl TerminalState {
     /// terminal.resize(120, 30);
     /// ```
     pub fn resize(&mut self, cols: usize, rows: usize) {
-        let mut term = self.term.lock();
-
-        // Create dimensions for the resize
-        let dimensions = TermDimensions::new(cols, rows);
-
-        // Resize the terminal
-        term.resize(dimensions);
+        self.with_term_mut(|term| term.resize(TermDimensions::new(cols, rows)));
     }
 
     /// Get the current terminal mode.
@@ -272,6 +272,8 @@ impl TerminalState {
     ///
     /// This method provides safe read access to the underlying `Term` structure.
     /// The terminal is locked for the duration of the function call.
+    /// With `alacritty_terminal::grid::Dimensions` in scope, use `term.columns()`
+    /// and `term.screen_lines()` to read the borrowed grid directly.
     ///
     /// # Arguments
     ///
@@ -299,6 +301,7 @@ impl TerminalState {
         F: FnOnce(&Term<GpuiEventProxy>) -> R,
     {
         let term = self.term.lock();
+        self.remember_size(&term);
         f(&term)
     }
 
@@ -306,6 +309,9 @@ impl TerminalState {
     ///
     /// This method provides safe write access to the underlying `Term` structure.
     /// The terminal is locked for the duration of the function call.
+    /// During the callback, `cols()` and `rows()` report the size at entry.
+    /// After resizing, read `term.columns()` and `term.screen_lines()` on
+    /// the borrowed terminal to see the new dimensions immediately.
     ///
     /// # Arguments
     ///
@@ -334,25 +340,42 @@ impl TerminalState {
         F: FnOnce(&mut Term<GpuiEventProxy>) -> R,
     {
         let mut term = self.term.lock();
-        f(&mut term)
+        self.remember_size(&term);
+        let result = f(&mut term);
+        self.remember_size(&term);
+        result
+    }
+
+    fn remember_size(&self, term: &Term<GpuiEventProxy>) -> TermDimensions {
+        let size = TermDimensions::new(term.columns(), term.screen_lines());
+        *self.last_size.lock() = size;
+        size
+    }
+
+    fn dimensions(&self) -> TermDimensions {
+        // The canvas and term_arc() users can resize the grid independently.
+        match self.term.try_lock() {
+            Some(term) => self.remember_size(&term),
+            None => *self.last_size.lock(),
+        }
     }
 
     /// Get the number of columns in the terminal.
     ///
     /// # Returns
     ///
-    /// The current number of columns.
+    /// The current number of columns, or the last observed size while locked.
     pub fn cols(&self) -> usize {
-        self.term.lock().columns()
+        self.dimensions().columns
     }
 
     /// Get the number of rows in the terminal.
     ///
     /// # Returns
     ///
-    /// The current number of rows.
+    /// The current number of rows, or the last observed size while locked.
     pub fn rows(&self) -> usize {
-        self.term.lock().screen_lines()
+        self.dimensions().screen_lines
     }
 
     /// Get a cloned reference to the underlying terminal Arc.
@@ -449,6 +472,31 @@ mod tests {
             // Just verify we can get mutable access
             let _grid = term.grid_mut();
         });
+    }
+
+    #[test]
+    fn dimensions_are_available_while_the_terminal_is_borrowed() {
+        use std::time::Duration;
+
+        let (done, result) = channel();
+        let worker = std::thread::spawn(move || {
+            let (tx, _rx) = channel();
+            let state = TerminalState::new(80, 24, GpuiEventProxy::new(tx));
+            let dimensions = || (state.cols(), state.rows());
+            assert_eq!(dimensions(), (80, 24));
+            state.term_arc().lock().resize(TermDimensions::new(47, 13));
+            let read = state.with_term(|_| dimensions());
+            let write = state.with_term_mut(|term| {
+                let before = dimensions();
+                term.resize(TermDimensions::new(33, 11));
+                before
+            });
+            done.send((read, write, dimensions())).unwrap();
+        });
+        let sizes = result.recv_timeout(Duration::from_secs(2))
+            .expect("dimension getters blocked inside a terminal callback");
+        worker.join().unwrap();
+        assert_eq!(sizes, ((47, 13), (47, 13), (33, 11)));
     }
 
     #[test]
