@@ -67,7 +67,7 @@ use std::io::{Read, Write};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 struct Geometry {
@@ -510,11 +510,27 @@ impl TerminalView {
 
         let (input, output) = stream::start(stdin_writer, stdout_reader);
         let reader_task = cx.spawn(async move |this, cx| {
-            while let Ok(first) = output.recv_async().await {
+            let mut deadline: Option<Instant> = None;
+            loop {
+                // Only arm a timer while VTE buffers a synchronized update.
+                // This task also runs when the host hides the terminal.
+                let receive = output.recv_async();
+                let first = match deadline {
+                    Some(end) => {
+                        let wait = end.saturating_duration_since(Instant::now());
+                        receive.with_timeout(wait, cx.background_executor()).await.ok()
+                    }
+                    None => Some(receive.await),
+                };
+                let first = first.map(|packet| packet.unwrap_or(Output::Closed));
                 let result = this.update(cx, |view, cx| {
+                    if first.is_none() {
+                        view.state.expire_sync(Instant::now());
+                        view.drain_events(cx);
+                    }
                     // Limit one update to 32 KiB so a noisy program cannot
                     // monopolize the foreground executor.
-                    for packet in std::iter::once(first).chain(output.try_iter().take(7)) {
+                    for packet in first.into_iter().chain(output.try_iter().take(7)) {
                         match packet {
                             Output::Bytes(bytes) => {
                                 view.state.process_bytes(&bytes);
@@ -522,6 +538,8 @@ impl TerminalView {
                             }
                             Output::Error(error) => cx.emit(TerminalEvent::IoError(error)),
                             Output::Closed => {
+                                view.state.finish_sync();
+                                view.drain_events(cx);
                                 view.input = None;
                                 view.pending.exit = true;
                                 cx.emit(TerminalEvent::Exit);
@@ -529,6 +547,7 @@ impl TerminalView {
                             }
                         }
                     }
+                    deadline = view.state.sync_deadline();
                     cx.notify();
                     view.input.is_some()
                 });

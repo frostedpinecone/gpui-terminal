@@ -51,6 +51,7 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
 use parking_lot::Mutex;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Simple dimensions implementation for terminal initialization.
 #[derive(Clone, Copy)]
@@ -197,6 +198,8 @@ impl TerminalState {
     ///
     /// This method feeds the bytes through the VTE parser, which will call
     /// the appropriate handler methods on the terminal to update its state.
+    /// Direct users should also honour [`Self::sync_deadline`] during idle
+    /// periods and call [`Self::finish_sync`] at EOF. TerminalView does both.
     ///
     /// # Arguments
     ///
@@ -215,9 +218,34 @@ impl TerminalState {
     /// terminal.process_bytes(b"Hello, world!\r\n");
     /// ```
     pub fn process_bytes(&mut self, bytes: &[u8]) {
+        // A busy reader can keep winning the race against the idle timer.
+        self.expire_sync(Instant::now());
         let mut term = self.term.lock();
         let mut handler = TerminalHandler { term: &mut term, events: &self.event_proxy };
         self.parser.advance(&mut handler, bytes);
+        self.remember(&term);
+    }
+
+    /// VTE's current deadline for a synchronized update (DEC mode 2026).
+    /// A later begin marker can extend it. Recheck before ending an idle update.
+    pub fn sync_deadline(&self) -> Option<Instant> {
+        self.parser.sync_timeout().sync_timeout()
+    }
+
+    pub(crate) fn expire_sync(&mut self, now: Instant) {
+        if self.sync_deadline().is_some_and(|deadline| now >= deadline) {
+            self.finish_sync();
+        }
+    }
+
+    /// Apply any buffered output and deliver its events, even before the deadline.
+    pub fn finish_sync(&mut self) {
+        if self.sync_deadline().is_none() {
+            return;
+        }
+        let mut term = self.term.lock();
+        let mut handler = TerminalHandler { term: &mut term, events: &self.event_proxy };
+        self.parser.stop_sync(&mut handler);
         self.remember(&term);
     }
 
@@ -485,6 +513,58 @@ mod tests {
             // Just verify we can get mutable access
             let _grid = term.grid_mut();
         });
+    }
+
+    #[test]
+    fn synchronized_output_waits_for_the_latest_deadline_and_replies_once() {
+        use crate::TerminalEvent;
+        use alacritty_terminal::event::Event;
+
+        let (tx, rx) = channel();
+        let mut state = TerminalState::new(80, 24, GpuiEventProxy::new(tx));
+        let col = |state: &TerminalState| state.with_term(|term| term.grid().cursor.point.column.0);
+        state.process_bytes(b"A\x1b[?2026hB");
+        let first = state.sync_deadline().unwrap();
+        assert_eq!(col(&state), 1);
+        state.process_bytes(b"\x1b[?2026hC\x1b[6n");
+        let renewed = state.sync_deadline().unwrap();
+        assert!(renewed > first);
+        state.expire_sync(first);
+        assert_eq!(col(&state), 1);
+        assert!(!rx.try_iter().any(|e| matches!(e, TerminalEvent::Request(_))));
+
+        state.expire_sync(renewed);
+        assert_eq!(col(&state), 3);
+        assert!(state.sync_deadline().is_none());
+        state.expire_sync(renewed);
+        state.process_bytes(b"D\x1b[?2026l");
+        assert_eq!(col(&state), 4);
+        let replies: Vec<_> = rx.try_iter().filter_map(|event| match event {
+            TerminalEvent::Request(Event::PtyWrite(reply)) => Some(reply),
+            _ => None,
+        }).collect();
+        assert_eq!(replies, ["\x1b[1;4R"]);
+    }
+
+    #[test]
+    fn synchronized_output_flushes_on_end_marker_or_eof() {
+        use alacritty_terminal::index::{Column, Line, Point};
+
+        let (tx, _rx) = channel();
+        let mut state = TerminalState::new(80, 24, GpuiEventProxy::new(tx));
+        let text = |state: &TerminalState| state.with_term(|term| {
+            term.bounds_to_string(Point::new(Line(0), Column(0)), Point::new(Line(0), Column(3)))
+        });
+        state.process_bytes(b"A\x1b[?2026hB");
+        assert_eq!(text(&state), "A");
+        state.process_bytes(b"C\x1b[?2026l");
+        assert_eq!(text(&state), "ABC");
+        assert!(state.sync_deadline().is_none());
+        state.process_bytes(b"\x1b[?2026hD");
+        assert_eq!(text(&state), "ABC");
+        state.finish_sync();
+        assert_eq!(text(&state), "ABCD");
+        assert!(state.sync_deadline().is_none());
     }
 
     #[test]
