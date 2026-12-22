@@ -65,7 +65,7 @@ use crate::colors::ColorPalette;
 use crate::event::GpuiEventProxy;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point as AlacPoint};
-use alacritty_terminal::term::Term;
+use alacritty_terminal::term::{RenderableContent, Term};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
@@ -502,23 +502,7 @@ impl TerminalRenderer {
                 .map(|col_idx| {
                     let col = Column(col_idx);
                     let point = AlacPoint::new(line, col);
-                    let mut cell = grid[point].clone();
-                    let selected = content.selection.as_ref().is_some_and(|s| s.contains(point));
-                    if cell.flags.contains(Flags::INVERSE) != selected {
-                        std::mem::swap(&mut cell.fg, &mut cell.bg);
-                    }
-                    if cell.flags.contains(Flags::HIDDEN) {
-                        cell.c = ' ';
-                    }
-                    if cursor.shape == CursorShape::Block && line == cursor.point.line
-                        && (point == cursor.point
-                            || (cell.flags.contains(Flags::WIDE_CHAR_SPACER)
-                                && col_idx == cursor.point.column.0 + 1))
-                    {
-                        cell.fg = Color::Named(NamedColor::Background);
-                        cell.bg = Color::Named(NamedColor::Cursor);
-                    }
-                    (col_idx, cell)
+                    (col_idx, display_cell(grid[point].clone(), point, &content))
                 })
                 .collect();
 
@@ -781,9 +765,73 @@ impl TerminalRenderer {
     }
 }
 
+fn display_cell(mut cell: Cell, point: AlacPoint, content: &RenderableContent<'_>) -> Cell {
+    let cursor = content.cursor;
+    // A wide glyph occupies two cells, but either half can be a drag endpoint.
+    let selected = content.selection.is_some_and(|range| {
+        range.contains(point)
+            || (cell.flags.contains(Flags::WIDE_CHAR)
+                && range.contains(AlacPoint::new(point.line, point.column + 1)))
+            || (cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+                && point.column.0 > 0
+                && range.contains(AlacPoint::new(point.line, point.column - 1)))
+    });
+    if cell.flags.contains(Flags::INVERSE) != selected {
+        std::mem::swap(&mut cell.fg, &mut cell.bg);
+    }
+    if cell.flags.contains(Flags::HIDDEN) {
+        cell.c = ' ';
+        cell.extra = None;
+    }
+    if cursor.shape == CursorShape::Block && point.line == cursor.point.line
+        && (point == cursor.point
+            || (cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+                && point.column == cursor.point.column + 1))
+    {
+        cell.fg = Color::Named(NamedColor::Background);
+        cell.bg = Color::Named(NamedColor::Cursor);
+    }
+    cell
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selecting_either_half_highlights_and_copies_one_wide_glyph() {
+        use crate::TerminalState;
+        use alacritty_terminal::index::Side;
+        use alacritty_terminal::selection::{Selection, SelectionType};
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut state = TerminalState::new(8, 2, GpuiEventProxy::new(tx));
+        state.process_bytes("水Z".as_bytes());
+        state.with_term_mut(|term| {
+            let point = |col| AlacPoint::new(Line(0), Column(col));
+            for col in [0, 1] {
+                let mut selection = Selection::new(SelectionType::Simple, point(col), Side::Left);
+                selection.update(point(col), Side::Right);
+                term.selection = Some(selection);
+                assert_eq!(crate::clipboard::selection_text(term).unwrap(), "水");
+                let mut content = term.renderable_content();
+                let paint = |col, content: &RenderableContent<'_>| {
+                    display_cell(term.grid()[point(col)].clone(), point(col), content)
+                };
+                for half in [0, 1] {
+                    assert_eq!(paint(half, &content).bg, Color::Named(NamedColor::Foreground),
+                        "selecting column {col} should highlight column {half}");
+                }
+                assert_eq!(paint(2, &content).bg, Color::Named(NamedColor::Background));
+                content.cursor.point = point(0);
+                for half in [0, 1] {
+                    let cell = paint(half, &content);
+                    assert_eq!(cell.bg, Color::Named(NamedColor::Cursor));
+                    assert_eq!(cell.fg, Color::Named(NamedColor::Background));
+                }
+            }
+        });
+    }
 
     #[test]
     fn test_renderer_creation() {
