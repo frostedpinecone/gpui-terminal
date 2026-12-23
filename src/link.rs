@@ -21,7 +21,9 @@ pub enum TerminalLink {
 }
 
 fn boundary(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`')
+    c.is_whitespace()
+        || matches!(c, '<' | '>' | '"' | '\'' | '`')
+        || crate::box_drawing::is_box_drawing_char(c)
 }
 
 // Don't let a single click scan an entire scrollback of wrapped output.
@@ -92,11 +94,18 @@ pub(crate) fn at(term: &Term<GpuiEventProxy>, mut hit: Point) -> Option<Terminal
 fn parse(text: &str, clicked: usize) -> Option<TerminalLink> {
     let token = text.trim_start_matches(['(', '[', '{']);
     let start = text.len() - token.len();
-    let mut token = token.trim_end_matches([',', ';', '.', ':', '!', '?']);
-    // Preserve balanced parentheses in URLs and brackets in IPv6 hosts.
-    for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
-        if token.ends_with(close) && token.matches(close).count() > token.matches(open).count() {
-            token = token.strip_suffix(close)?;
+    let mut token = token;
+    loop {
+        let before = token;
+        token = token.trim_end_matches([',', ';', '.', ':', '!', '?']);
+        // Preserve balanced parentheses in URLs and brackets in IPv6 hosts.
+        for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
+            if token.ends_with(close) && token.matches(close).count() > token.matches(open).count() {
+                token = token.strip_suffix(close)?;
+            }
+        }
+        if token == before {
+            break;
         }
     }
     if !(start..start + token.len()).contains(&clicked)
@@ -121,10 +130,32 @@ fn parse(text: &str, clicked: usize) -> Option<TerminalLink> {
 
     let mut parts = token.split(':');
     let path = parts.next()?;
-    let coordinate = |n: &str| n.parse::<std::num::NonZeroU32>().map(|n| n.get());
-    let line = parts.next().map(coordinate).transpose().ok()?;
-    let column = parts.next().map(coordinate).transpose().ok()?;
-    if parts.next().is_some() || path.is_empty() || path.starts_with("//") {
+    if path.is_empty() || path.starts_with("//") {
+        return None;
+    }
+    let coordinate = |n: &str| n.parse::<std::num::NonZeroU32>().ok().map(|n| n.get());
+    let is_numeric = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    let mut end = path.len();
+    let mut line = None;
+    let mut column = None;
+    if let Some(first) = parts.next() {
+        line = Some(coordinate(first)?);
+        end += 1 + first.len();
+        if let Some(second) = parts.next() {
+            if let Some(col) = coordinate(second) {
+                column = Some(col);
+                end += 1 + second.len();
+                if let Some(third) = parts.next()
+                    && (third.is_empty() || is_numeric(third))
+                {
+                    return None;
+                }
+            } else if is_numeric(second) {
+                return None;
+            }
+        }
+    }
+    if !(start..start + end).contains(&clicked) {
         return None;
     }
     Some(TerminalLink::File { path: path.into(), line, column })
@@ -183,5 +214,58 @@ mod tests {
         assert_eq!(parse("./Cargo.toml", 2), Some(TerminalLink::File {
             path: "./Cargo.toml".into(), line: None, column: None,
         }));
+    }
+
+    #[test]
+    fn grep_results_box_drawing_and_nested_brackets() {
+        let (tx, _rx) = mpsc::channel();
+        let mut state = TerminalState::new(40, 4, GpuiEventProxy::new(tx));
+        state.process_bytes(
+            "src/main.rs:61:fn main() {\r\nsrc/main.rs:61:    let app\r\n│src/main.rs:61│\r\n│src/main.rs│".as_bytes(),
+        );
+        state.with_term(|term| {
+            let click = |row, col| at(term, Point::new(Line(row), Column(col)));
+            let line61 = Some(TerminalLink::File {
+                path: "src/main.rs".into(),
+                line: Some(61),
+                column: None,
+            });
+            // Grep match with no space after colon: clickable on path/line, not on code text.
+            assert_eq!(click(0, 0), line61);
+            assert_eq!(click(0, 13), line61);
+            assert_eq!(click(0, 14), None);
+            assert_eq!(click(0, 15), None);
+            // Indented grep match.
+            assert_eq!(click(1, 4), line61);
+            // Paths bounded by box-drawing bars.
+            assert_eq!(click(2, 0), None);
+            assert_eq!(click(2, 1), line61);
+            assert_eq!(click(2, 15), None);
+            assert_eq!(click(3, 0), None);
+            assert_eq!(click(3, 1), Some(TerminalLink::File {
+                path: "src/main.rs".into(),
+                line: None,
+                column: None,
+            }));
+            assert_eq!(click(3, 12), None);
+        });
+
+        assert_eq!(
+            parse("src/main.rs:61:4:fn", 0),
+            Some(TerminalLink::File {
+                path: "src/main.rs".into(),
+                line: Some(61),
+                column: Some(4),
+            }),
+        );
+        assert_eq!(parse("src/main.rs:61:4:fn", 17), None);
+        assert_eq!(parse("a:1:2:3", 0), None);
+        assert_eq!(parse("a:0:text", 0), None);
+        assert_eq!(parse("a:4294967296:text", 0), None);
+
+        let url = Some(TerminalLink::Url("https://example.org".parse().unwrap()));
+        assert_eq!(parse("[(https://example.org)]", 2), url);
+        assert_eq!(parse("((https://example.org))", 2), url);
+        assert_eq!(parse("(https://example.org,)", 1), url);
     }
 }
