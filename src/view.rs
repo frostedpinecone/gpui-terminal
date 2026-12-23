@@ -1060,9 +1060,16 @@ fn focus_change(focused: bool, mode: TermMode, mouse: &mut mouse::MouseReports) 
 fn paste(text: &str, mode: TermMode) -> Vec<u8> {
     let text = text.replace("\r\n", "\n");
     if mode.contains(TermMode::BRACKETED_PASTE) {
-        // Embedded escape sequences must not end the paste early.
-        let text = text.replace(['\x1b', '\u{9b}'], "");
-        format!("\x1b[200~{text}\x1b[201~").into_bytes()
+        // Drop control characters (C0, DEL, C1) except tab, LF and CR so
+        // pasted bytes cannot interrupt the shell or close the bracket early.
+        let mut sanitized = String::with_capacity(text.len() + 12);
+        sanitized.push_str("\x1b[200~");
+        sanitized.extend(
+            text.chars()
+                .filter(|&c| !c.is_control() || matches!(c, '\t' | '\n' | '\r')),
+        );
+        sanitized.push_str("\x1b[201~");
+        sanitized.into_bytes()
     } else {
         text.replace('\n', "\r").into_bytes()
     }
@@ -1259,5 +1266,31 @@ mod tests {
         assert_eq!(paste(text, TermMode::empty()), "é\r東京\r".as_bytes());
         assert_eq!(paste(text, TermMode::BRACKETED_PASTE), "\x1b[200~é\n東京\n\x1b[201~".as_bytes());
         assert_eq!(paste("\x1b[201~", TermMode::BRACKETED_PASTE), b"\x1b[200~[201~\x1b[201~");
+    }
+
+    #[test]
+    fn bracketed_paste_drops_all_control_characters_except_tab_lf_and_cr() {
+        let mut all_controls = String::new();
+        for cp in 0x00u32..=0x1f {
+            all_controls.push(char::from_u32(cp).unwrap());
+        }
+        all_controls.push('\x7f');
+        for cp in 0x80u32..=0x9f {
+            all_controls.push(char::from_u32(cp).unwrap());
+        }
+        let encoded = paste(&all_controls, TermMode::BRACKETED_PASTE);
+        assert_eq!(encoded, b"\x1b[200~\t\n\r\x1b[201~");
+
+        // Ctrl+C / Ctrl+Z / Ctrl+\ must not escape bracketed paste.
+        assert_eq!(
+            paste("echo safe\x03\x1a\x1c\ntouch RAN", TermMode::BRACKETED_PASTE),
+            b"\x1b[200~echo safe\ntouch RAN\x1b[201~",
+        );
+        assert_eq!(
+            paste("é\r\n東京\t!\r", TermMode::BRACKETED_PASTE),
+            "\x1b[200~é\n東京\t!\r\x1b[201~".as_bytes(),
+        );
+        // Ordinary paste keeps its newline-to-CR behavior.
+        assert_eq!(paste("a\x03\nb", TermMode::empty()), b"a\x03\rb");
     }
 }
