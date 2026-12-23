@@ -230,8 +230,8 @@ pub fn get_box_segments(ch: char) -> Option<BoxSegments> {
         0x251F => BoxSegments::new(Some(Light), Some(Heavy), None, Some(Light)), // ┟
         0x2526 => BoxSegments::new(Some(Heavy), Some(Light), Some(Light), None), // ┦
         0x2527 => BoxSegments::new(Some(Light), Some(Heavy), Some(Light), None), // ┧
-        0x252F => BoxSegments::new(None, Some(Heavy), Some(Light), Some(Light)), // ┯
-        0x2537 => BoxSegments::new(Some(Heavy), None, Some(Light), Some(Light)), // ┷
+        0x252F => BoxSegments::new(None, Some(Light), Some(Heavy), Some(Heavy)), // ┯
+        0x2537 => BoxSegments::new(Some(Light), None, Some(Heavy), Some(Heavy)), // ┷
 
         // Heavy T-junctions
         0x2520 => BoxSegments::new(Some(Heavy), Some(Heavy), None, Some(Light)), // ┠
@@ -242,13 +242,13 @@ pub fn get_box_segments(ch: char) -> Option<BoxSegments> {
         0x2529 => BoxSegments::new(Some(Heavy), Some(Light), Some(Heavy), None), // ┩
         0x252A => BoxSegments::new(Some(Light), Some(Heavy), Some(Heavy), None), // ┪
         0x252B => BoxSegments::t_right(Heavy), // ┫
-        0x2530 => BoxSegments::new(None, Some(Heavy), Some(Heavy), Some(Light)), // ┰
-        0x2531 => BoxSegments::new(None, Some(Heavy), Some(Light), Some(Heavy)), // ┱
-        0x2532 => BoxSegments::new(None, Some(Light), Some(Heavy), Some(Heavy)), // ┲
+        0x2530 => BoxSegments::new(None, Some(Heavy), Some(Light), Some(Light)), // ┰
+        0x2531 => BoxSegments::new(None, Some(Heavy), Some(Heavy), Some(Light)), // ┱
+        0x2532 => BoxSegments::new(None, Some(Heavy), Some(Light), Some(Heavy)), // ┲
         0x2533 => BoxSegments::t_top(Heavy), // ┳
-        0x2538 => BoxSegments::new(Some(Heavy), None, Some(Heavy), Some(Light)), // ┸
-        0x2539 => BoxSegments::new(Some(Heavy), None, Some(Light), Some(Heavy)), // ┹
-        0x253A => BoxSegments::new(Some(Light), None, Some(Heavy), Some(Heavy)), // ┺
+        0x2538 => BoxSegments::new(Some(Heavy), None, Some(Light), Some(Light)), // ┸
+        0x2539 => BoxSegments::new(Some(Heavy), None, Some(Heavy), Some(Light)), // ┹
+        0x253A => BoxSegments::new(Some(Heavy), None, Some(Light), Some(Heavy)), // ┺
         0x253B => BoxSegments::t_bottom(Heavy), // ┻
 
         // Light cross
@@ -265,10 +265,10 @@ pub fn get_box_segments(ch: char) -> Option<BoxSegments> {
         0x2544 => BoxSegments::new(Some(Heavy), Some(Light), Some(Light), Some(Heavy)), // ╄
         0x2545 => BoxSegments::new(Some(Light), Some(Heavy), Some(Heavy), Some(Light)), // ╅
         0x2546 => BoxSegments::new(Some(Light), Some(Heavy), Some(Light), Some(Heavy)), // ╆
-        0x2547 => BoxSegments::new(Some(Heavy), Some(Heavy), Some(Heavy), Some(Light)), // ╇
-        0x2548 => BoxSegments::new(Some(Heavy), Some(Heavy), Some(Light), Some(Heavy)), // ╈
-        0x2549 => BoxSegments::new(Some(Heavy), Some(Light), Some(Heavy), Some(Heavy)), // ╉
-        0x254A => BoxSegments::new(Some(Light), Some(Heavy), Some(Heavy), Some(Heavy)), // ╊
+        0x2547 => BoxSegments::new(Some(Heavy), Some(Light), Some(Heavy), Some(Heavy)), // ╇
+        0x2548 => BoxSegments::new(Some(Light), Some(Heavy), Some(Heavy), Some(Heavy)), // ╈
+        0x2549 => BoxSegments::new(Some(Heavy), Some(Heavy), Some(Heavy), Some(Light)), // ╉
+        0x254A => BoxSegments::new(Some(Heavy), Some(Heavy), Some(Light), Some(Heavy)), // ╊
 
         // Heavy cross
         0x254B => BoxSegments::cross(Heavy), // ╋
@@ -860,5 +860,54 @@ mod tests {
     fn test_get_box_segments_invalid() {
         assert!(get_box_segments('A').is_none());
         assert!(get_box_segments(' ').is_none());
+    }
+
+    #[test]
+    fn mixed_box_drawing_segments_match_unicode_table() {
+        let expected = [
+            ('┯', BoxSegments::new(None, Some(Light), Some(Heavy), Some(Heavy))), // U+252F
+            ('┰', BoxSegments::new(None, Some(Heavy), Some(Light), Some(Light))), // U+2530
+            ('┱', BoxSegments::new(None, Some(Heavy), Some(Heavy), Some(Light))), // U+2531
+            ('┲', BoxSegments::new(None, Some(Heavy), Some(Light), Some(Heavy))), // U+2532
+            ('┷', BoxSegments::new(Some(Light), None, Some(Heavy), Some(Heavy))), // U+2537
+            ('┸', BoxSegments::new(Some(Heavy), None, Some(Light), Some(Light))), // U+2538
+            ('┹', BoxSegments::new(Some(Heavy), None, Some(Heavy), Some(Light))), // U+2539
+            ('┺', BoxSegments::new(Some(Heavy), None, Some(Light), Some(Heavy))), // U+253A
+            ('╇', BoxSegments::new(Some(Heavy), Some(Light), Some(Heavy), Some(Heavy))), // U+2547
+            ('╈', BoxSegments::new(Some(Light), Some(Heavy), Some(Heavy), Some(Heavy))), // U+2548
+            ('╉', BoxSegments::new(Some(Heavy), Some(Heavy), Some(Heavy), Some(Light))), // U+2549
+            ('╊', BoxSegments::new(Some(Heavy), Some(Heavy), Some(Light), Some(Heavy))), // U+254A
+        ];
+        for (ch, segments) in expected {
+            assert_eq!(get_box_segments(ch), Some(segments), "U+{:04X} ({ch})", ch as u32);
+        }
+        assert_eq!(get_horizontal_weight('┯'), Some(Heavy));
+        assert_eq!(get_horizontal_weight('┷'), Some(Heavy));
+        assert_eq!(get_horizontal_weight('╇'), Some(Heavy));
+        assert_eq!(get_horizontal_weight('╈'), Some(Heavy));
+        assert_eq!(get_vertical_weight('╉'), Some(Heavy));
+        assert_eq!(get_vertical_weight('╊'), Some(Heavy));
+
+        // Every codepoint in U+2500..=U+257F is recognized; only the three
+        // diagonals lack orthogonal segments, and every other entry has at
+        // least one segment.
+        for cp in 0x2500u32..=0x257F {
+            let ch = char::from_u32(cp).unwrap();
+            assert!(is_box_drawing_char(ch), "U+{cp:04X}");
+            match cp {
+                0x2571..=0x2573 => assert!(get_box_segments(ch).is_none(), "U+{cp:04X}"),
+                _ => {
+                    let seg = get_box_segments(ch)
+                        .unwrap_or_else(|| panic!("missing segments for U+{cp:04X} ({ch})"));
+                    assert!(
+                        seg.top.is_some()
+                            || seg.bottom.is_some()
+                            || seg.left.is_some()
+                            || seg.right.is_some(),
+                        "empty segments for U+{cp:04X} ({ch})",
+                    );
+                }
+            }
+        }
     }
 }
