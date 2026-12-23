@@ -120,6 +120,9 @@ use gpui::Keystroke;
 /// ```
 pub fn keystroke_to_bytes(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
     let mods = keystroke.modifiers;
+    if mods.platform || mods.function {
+        return None;
+    }
     let app_cursor = mode.contains(TermMode::APP_CURSOR);
     // Handle special keys first
     match keystroke.key.as_str() {
@@ -480,5 +483,33 @@ mod tests {
 
         let space = Keystroke::parse("space").unwrap();
         assert_eq!(keystroke_to_bytes(&space, mode), Some(b" ".to_vec()));
+    }
+
+    #[test]
+    fn platform_and_function_modified_keys_produce_no_bytes() {
+        for mode in [TermMode::empty(), TermMode::APP_CURSOR] {
+            for spec in [
+                "cmd-enter",
+                "cmd-c",
+                "cmd-a",
+                "cmd-space",
+                "cmd-left",
+                "cmd-f1",
+                "cmd-ctrl-c",
+            ] {
+                let mut key = Keystroke::parse(spec).unwrap();
+                assert_eq!(keystroke_to_bytes(&key, mode), None, "{spec} in {mode:?}");
+                if key.key.len() == 1 {
+                    key.key_char = Some(key.key.clone());
+                    assert_eq!(keystroke_to_bytes(&key, mode), None, "{spec} with key_char");
+                }
+            }
+            let fn_a = Keystroke {
+                modifiers: gpui::Modifiers { function: true, ..Default::default() },
+                key: "a".into(),
+                key_char: Some("a".into()),
+            };
+            assert_eq!(keystroke_to_bytes(&fn_a, mode), None, "fn-a in {mode:?}");
+        }
     }
 }
