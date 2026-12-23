@@ -129,4 +129,206 @@ mod tests {
         assert_eq!(bytes.len(), data.len());
         assert_eq!(&bytes[CHUNK * 64..], b"END");
     }
+
+    struct DropSignal(flume::Sender<()>);
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    struct BlockedReader {
+        _dropped: DropSignal,
+    }
+    impl Read for BlockedReader {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::from(ErrorKind::WouldBlock))
+        }
+    }
+
+    struct GatedWriter {
+        gate: flume::Receiver<()>,
+        written: Arc<parking_lot::Mutex<Vec<u8>>>,
+        _dropped: DropSignal,
+    }
+    impl Write for GatedWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let _ = self.gate.recv();
+            self.written.lock().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn input_enforces_byte_and_message_limits_and_rolls_back_pending() {
+        let (release, gate) = flume::unbounded();
+        let (writer_done_tx, writer_done_rx) = flume::bounded(1);
+        let (reader_done_tx, reader_done_rx) = flume::bounded(1);
+        let written = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let (input, output) = start(
+            GatedWriter { gate, written: written.clone(), _dropped: DropSignal(writer_done_tx) },
+            BlockedReader { _dropped: DropSignal(reader_done_tx) },
+        );
+
+        // Oversized message is rejected and pending bytes roll back so a valid
+        // 1 MiB message still fits.
+        assert_eq!(
+            input.send(vec![b'x'; MAX_INPUT + 1]),
+            Err("Terminal input exceeds the 1 MiB queue limit"),
+        );
+        assert_eq!(input.pending.load(Relaxed), 0);
+
+        // First message blocks in GatedWriter; next 256 fill the bounded queue.
+        input.send(vec![b'A'; 1]).unwrap();
+        // Wait until the worker has popped the first message and is parked in write().
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !input.sender.is_empty() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        for _ in 0..256 {
+            input.send(vec![b'B'; 1]).unwrap();
+        }
+        assert_eq!(input.send(vec![b'C'; 4]), Err("Terminal input queue is full"));
+        // Pending count must reflect only the 257 accepted 1-byte messages.
+        assert_eq!(input.pending.load(Relaxed), 257);
+
+        // Release all writes and check every accepted byte arrives intact.
+        for _ in 0..257 {
+            release.send(()).unwrap();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while written.lock().len() < 257 && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(written.lock().len(), 257);
+        assert_eq!(written.lock()[0], b'A');
+        assert!(written.lock()[1..].iter().all(|&b| b == b'B'));
+
+        // Dropping Input and Output stops both nonblocking worker threads.
+        drop(input);
+        drop(output);
+        drop(release);
+        writer_done_rx.recv_timeout(Duration::from_secs(2)).expect("writer thread did not exit");
+        reader_done_rx.recv_timeout(Duration::from_secs(2)).expect("reader thread did not exit");
+    }
+
+    struct FlakyWriter {
+        step: usize,
+        flushes: usize,
+        written: Arc<parking_lot::Mutex<Vec<u8>>>,
+        done: Option<flume::Sender<()>>,
+    }
+    impl Write for FlakyWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.step += 1;
+            match self.step {
+                1 => Err(io::Error::from(ErrorKind::Interrupted)),
+                2 => {
+                    let n = buf.len().min(2);
+                    self.written.lock().extend_from_slice(&buf[..n]);
+                    Ok(n)
+                }
+                3 => Err(io::Error::from(ErrorKind::WouldBlock)),
+                _ => {
+                    self.written.lock().extend_from_slice(buf);
+                    Ok(buf.len())
+                }
+            }
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushes += 1;
+            if self.flushes == 1 {
+                return Err(io::Error::from(ErrorKind::WouldBlock));
+            }
+            if let Some(done) = self.done.take() {
+                let _ = done.send(());
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn writer_retries_partial_interrupted_and_would_block_without_duplicating() {
+        let written = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let (done_tx, done_rx) = flume::bounded(1);
+        let (input, _output) = start(
+            FlakyWriter { step: 0, flushes: 0, written: written.clone(), done: Some(done_tx) },
+            io::empty(),
+        );
+        input.send(b"hello world".to_vec()).unwrap();
+        done_rx.recv_timeout(Duration::from_secs(2)).expect("flaky write did not flush");
+        assert_eq!(*written.lock(), b"hello world");
+    }
+
+    struct ScriptedReader {
+        steps: std::collections::VecDeque<io::Result<Vec<u8>>>,
+    }
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.steps.pop_front() {
+                None => Ok(0),
+                Some(Ok(bytes)) => {
+                    let n = bytes.len().min(buf.len());
+                    buf[..n].copy_from_slice(&bytes[..n]);
+                    Ok(n)
+                }
+                Some(Err(err)) => Err(err),
+            }
+        }
+    }
+
+    struct FailingWriter(Option<io::Result<usize>>);
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            self.0.take().unwrap_or(Ok(0))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn reader_and_writer_report_errors_and_close_cleanly() {
+        let (input_zero, output_zero) = start(FailingWriter(Some(Ok(0))), BlockedReader {
+            _dropped: DropSignal(flume::bounded(1).0),
+        });
+        input_zero.send(b"x".to_vec()).unwrap();
+        match output_zero.recv_timeout(Duration::from_secs(2)).unwrap() {
+            Output::Error(msg) => assert_eq!(msg, "Terminal stopped accepting input"),
+            _ => panic!("expected write-zero error"),
+        }
+        drop(input_zero);
+        drop(output_zero);
+
+        let (input_err, output_err) = start(
+            FailingWriter(Some(Err(io::Error::new(ErrorKind::BrokenPipe, "pipe closed")))),
+            BlockedReader { _dropped: DropSignal(flume::bounded(1).0) },
+        );
+        input_err.send(b"x".to_vec()).unwrap();
+        match output_err.recv_timeout(Duration::from_secs(2)).unwrap() {
+            Output::Error(msg) => assert!(msg.contains("Terminal write:") && msg.contains("pipe closed"), "{msg}"),
+            _ => panic!("expected write error"),
+        }
+        drop(input_err);
+        drop(output_err);
+
+        let mut steps = std::collections::VecDeque::new();
+        steps.push_back(Err(io::Error::from(ErrorKind::Interrupted)));
+        steps.push_back(Err(io::Error::from(ErrorKind::WouldBlock)));
+        steps.push_back(Ok(b"ok".to_vec()));
+        steps.push_back(Err(io::Error::other("boom")));
+        let (_input, output) = start(io::sink(), ScriptedReader { steps });
+        match output.recv_timeout(Duration::from_secs(2)).unwrap() {
+            Output::Bytes(b) => assert_eq!(b, b"ok"),
+            _ => panic!("expected ok chunk"),
+        }
+        match output.recv_timeout(Duration::from_secs(2)).unwrap() {
+            Output::Error(msg) => assert!(msg.contains("Terminal read:") && msg.contains("boom"), "{msg}"),
+            _ => panic!("expected read error"),
+        }
+        assert!(matches!(output.recv_timeout(Duration::from_secs(2)).unwrap(), Output::Closed));
+    }
 }
