@@ -128,21 +128,16 @@ pub fn keystroke_to_bytes(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u
     match keystroke.key.as_str() {
         // Basic control characters
         "space" => {
-            if mods.control {
-                return Some(b"\x00".to_vec()); // Ctrl+Space = NUL
-            }
-            return Some(b" ".to_vec());
+            let base: &[u8] = if mods.control { b"\x00" } else { b" " };
+            return Some(with_alt(base, mods.alt));
         }
-        "enter" => return Some(b"\r".to_vec()),
-        "escape" => return Some(b"\x1b".to_vec()),
-        "backspace" if mods.alt => return Some(b"\x1b\x7f".to_vec()),
-        "backspace" => return Some(b"\x7f".to_vec()),
+        "enter" => return Some(with_alt(b"\r", mods.alt)),
+        "escape" => return Some(with_alt(b"\x1b", mods.alt)),
+        "backspace" => return Some(with_alt(b"\x7f", mods.alt)),
         "tab" => {
             // Shift+Tab sends a different sequence
-            if mods.shift {
-                return Some(b"\x1b[Z".to_vec());
-            }
-            return Some(b"\t".to_vec());
+            let base: &[u8] = if mods.shift { b"\x1b[Z" } else { b"\t" };
+            return Some(with_alt(base, mods.alt));
         }
 
         // Navigation keys
@@ -174,77 +169,61 @@ pub fn keystroke_to_bytes(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u
         _ => {}
     }
 
-    // Handle Ctrl+key combinations
+    // Handle Ctrl+key combinations (including Ctrl+Alt)
     if mods.control {
         let key = keystroke.key.as_str();
-
-        // Ctrl+A through Ctrl+Z map to 0x01 through 0x1a
         if key.len() == 1 {
-            let ch = key.chars().next().unwrap();
-            if ch.is_ascii_alphabetic() {
-                // Convert to uppercase and then to control character
-                let upper = ch.to_ascii_uppercase();
-                let ctrl_char = (upper as u8) - b'@';
-                return Some(vec![ctrl_char]);
-            }
-
-            // Special Ctrl combinations
-            match ch {
-                '[' => return Some(b"\x1b".to_vec()),  // Ctrl+[
-                '\\' => return Some(b"\x1c".to_vec()), // Ctrl+\
-                ']' => return Some(b"\x1d".to_vec()),  // Ctrl+]
-                '^' => return Some(b"\x1e".to_vec()),  // Ctrl+^
-                '_' => return Some(b"\x1f".to_vec()),  // Ctrl+_
-                '?' => return Some(b"\x7f".to_vec()),  // Ctrl+?
-                _ => {}
-            }
-        }
-    }
-
-    // Handle Alt+key combinations
-    if mods.alt {
-        let key = keystroke.key.as_str();
-        if key.len() == 1 {
-            // Alt+key sends ESC followed by the key
-            let ch = key.chars().next().unwrap();
-            if ch.is_ascii() {
-                let mut bytes = vec![b'\x1b'];
-                bytes.push(ch as u8);
-                return Some(bytes);
-            }
-        }
-    }
-
-    // Handle regular printable characters
-    // Use key_char if available (contains the actual typed character with modifiers like Shift)
-    if let Some(key_char) = &keystroke.key_char
-        && !mods.control
-        && !mods.alt
-    {
-        return Some(key_char.as_bytes().to_vec());
-    }
-
-    // Fallback to key for single characters
-    let key = keystroke.key.as_str();
-    if key.len() == 1 {
-        let ch = key.chars().next().unwrap();
-        if ch.is_ascii() && !mods.control {
-            // Handle shift modifier for uppercase
-            let ch = if mods.shift {
-                ch.to_ascii_uppercase()
-            } else {
-                ch
+            let byte = match key.as_bytes()[0] {
+                b'a'..=b'z' => Some(key.as_bytes()[0] - b'a' + 1),
+                b'A'..=b'Z' => Some(key.as_bytes()[0] - b'A' + 1),
+                b'@' | b'2' => Some(0x00), // Ctrl+@ / Ctrl+2
+                b'[' => Some(0x1b),        // Ctrl+[
+                b'\\' => Some(0x1c),       // Ctrl+\
+                b']' => Some(0x1d),        // Ctrl+]
+                b'^' | b'6' => Some(0x1e), // Ctrl+^ / Ctrl+6
+                b'_' | b'/' => Some(0x1f), // Ctrl+_ / Ctrl+/
+                b'?' => Some(0x7f),        // Ctrl+?
+                _ => None,
             };
-            return Some(vec![ch as u8]);
+            if let Some(byte) = byte {
+                return Some(with_alt(&[byte], mods.alt));
+            }
         }
-        // For non-ASCII characters, encode as UTF-8
-        if !mods.control && !mods.alt {
-            return Some(key.as_bytes().to_vec());
-        }
+        return None;
+    }
+
+    // Use key_char when available so case and accented characters survive
+    // (including under Alt).
+    if let Some(key_char) = &keystroke.key_char
+        && !key_char.is_empty()
+    {
+        return Some(with_alt(key_char.as_bytes(), mods.alt));
+    }
+
+    // Fallback to key for single characters (ASCII or Unicode)
+    let mut chars = keystroke.key.chars();
+    if let (Some(ch), None) = (chars.next(), chars.next()) {
+        let mut buf = [0u8; 4];
+        let text = if ch.is_ascii() && mods.shift {
+            ch.to_ascii_uppercase().encode_utf8(&mut buf)
+        } else {
+            ch.encode_utf8(&mut buf)
+        };
+        return Some(with_alt(text.as_bytes(), mods.alt));
     }
 
     // If we get here, the keystroke doesn't produce any output
     None
+}
+
+fn with_alt(bytes: &[u8], alt: bool) -> Vec<u8> {
+    if !alt {
+        return bytes.to_vec();
+    }
+    let mut out = Vec::with_capacity(bytes.len() + 1);
+    out.push(0x1b);
+    out.extend_from_slice(bytes);
+    out
 }
 
 fn modifier_parameter(mods: gpui::Modifiers) -> u8 {
@@ -510,6 +489,62 @@ mod tests {
                 key_char: Some("a".into()),
             };
             assert_eq!(keystroke_to_bytes(&fn_a, mode), None, "fn-a in {mode:?}");
+        }
+    }
+
+    #[test]
+    fn alt_and_extra_ctrl_combinations_encode_expected_bytes() {
+        for mode in [TermMode::empty(), TermMode::APP_CURSOR] {
+            for (spec, expected) in [
+                ("alt-enter", b"\x1b\r".as_slice()),
+                ("alt-space", b"\x1b ".as_slice()),
+                ("alt-escape", b"\x1b\x1b".as_slice()),
+                ("alt-tab", b"\x1b\t".as_slice()),
+                ("alt-shift-tab", b"\x1b\x1b[Z".as_slice()),
+                ("ctrl-alt-a", b"\x1b\x01".as_slice()),
+                ("ctrl-alt-space", b"\x1b\x00".as_slice()),
+                ("alt-shift-a", b"\x1bA".as_slice()),
+                ("ctrl-/", b"\x1f".as_slice()),
+                ("ctrl-alt-/", b"\x1b\x1f".as_slice()),
+                ("ctrl-@", b"\x00".as_slice()),
+                ("ctrl-2", b"\x00".as_slice()),
+                ("ctrl-6", b"\x1e".as_slice()),
+            ] {
+                let key = Keystroke::parse(spec).unwrap();
+                assert_eq!(
+                    keystroke_to_bytes(&key, mode).as_deref(),
+                    Some(expected),
+                    "{spec} in {mode:?}",
+                );
+            }
+
+            // Realistic GPUI keystrokes with key_char populated (case and accents).
+            let alt_shift_a = Keystroke {
+                modifiers: gpui::Modifiers { alt: true, shift: true, ..Default::default() },
+                key: "a".into(),
+                key_char: Some("A".into()),
+            };
+            assert_eq!(keystroke_to_bytes(&alt_shift_a, mode).as_deref(), Some(b"\x1bA".as_slice()));
+
+            let alt_accent = Keystroke {
+                modifiers: gpui::Modifiers { alt: true, ..Default::default() },
+                key: "é".into(),
+                key_char: Some("é".into()),
+            };
+            assert_eq!(
+                keystroke_to_bytes(&alt_accent, mode).as_deref(),
+                Some("\x1bé".as_bytes()),
+            );
+
+            let plain_accent = Keystroke {
+                modifiers: gpui::Modifiers::default(),
+                key: "é".into(),
+                key_char: None,
+            };
+            assert_eq!(
+                keystroke_to_bytes(&plain_accent, mode).as_deref(),
+                Some("é".as_bytes()),
+            );
         }
     }
 }
