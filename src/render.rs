@@ -26,14 +26,19 @@
 //! 1. **Background Merging**: Adjacent cells with the same background color are
 //!    merged into single rectangles, reducing the number of quads to paint.
 //!
-//! 2. **Text Batching**: Adjacent cells with identical styling (color, bold, italic)
-//!    are grouped into [`BatchedTextRun`]s for efficient text shaping.
+//! 2. **ASCII Run Batching**: On monospace fonts, adjacent ASCII cells with
+//!    identical foreground color and text style (bold, italic, underline) are
+//!    grouped into [`BatchedTextRun`]s and shaped with a single `shape_line`
+//!    call using `cell_width` as `force_width`. Wide characters, combining
+//!    marks, non-ASCII glyphs and non-monospace fonts are shaped per cell, and
+//!    box-drawing characters are drawn as paths.
 //!
 //! 3. **Default Background Skip**: Cells with the default background color don't
 //!    generate separate background rectangles.
 //!
-//! 4. **Cell Measurement**: Font metrics are measured once using the '│' (BOX DRAWINGS
-//!    LIGHT VERTICAL) character and cached for consistent cell dimensions.
+//! 4. **Cached Cell Measurement**: Font metrics are measured using the '│'
+//!    (BOX DRAWINGS LIGHT VERTICAL) character and cached until font family,
+//!    size or line height changes.
 //!
 //! # Cell Dimensions
 //!
@@ -130,6 +135,7 @@ impl BackgroundRect {
     /// - Are on the same row
     /// - Have the same color
     /// - Are horizontally adjacent
+    #[cfg(test)]
     fn can_merge_with(&self, other: &Self) -> bool {
         self.row == other.row && self.color == other.color && self.end_col == other.start_col
     }
@@ -185,6 +191,12 @@ pub struct TerminalRenderer {
 
     /// Color palette for resolving terminal colors
     pub palette: ColorPalette,
+
+    /// Font settings last measured by [`measure_cell`](Self::measure_cell)
+    measured_key: Option<(String, Pixels, u32)>,
+
+    /// Whether the measured font has uniform ASCII advance widths across styles
+    is_monospace: bool,
 }
 
 impl TerminalRenderer {
@@ -228,43 +240,53 @@ impl TerminalRenderer {
             cell_height,
             line_height_multiplier,
             palette,
+            measured_key: None,
+            is_monospace: false,
         }
     }
 
     /// Measure cell dimensions based on actual font metrics.
     ///
-    /// This method measures the actual width and height of characters
-    /// using the GPUI text system. It uses the '│' (BOX DRAWINGS LIGHT VERTICAL)
-    /// character which spans the full cell height in properly designed terminal fonts.
+    /// Results are cached until `font_family`, `font_size` or
+    /// `line_height_multiplier` changes. This method uses the '│'
+    /// (BOX DRAWINGS LIGHT VERTICAL) character for cell dimensions and checks
+    /// ASCII widths across styles to determine whether run batching is safe.
     ///
     /// # Arguments
     ///
     /// * `window` - The GPUI window for text system access
     pub fn measure_cell(&mut self, window: &mut Window) {
-        // Measure using '│' (U+2502, BOX DRAWINGS LIGHT VERTICAL)
-        // This character spans the full cell height in terminal fonts, making it
-        // ideal for measuring exact cell dimensions used by TUIs
-        let font = Font {
-            family: self.font_family.clone().into(),
-            features: FontFeatures::default(),
-            fallbacks: None,
-            weight: FontWeight::NORMAL,
-            style: FontStyle::Normal,
+        let mult_bits = self.line_height_multiplier.to_bits();
+        if self.measured_key.as_ref().is_some_and(|(family, size, bits)| {
+            family == &self.font_family && *size == self.font_size && *bits == mult_bits
+        }) {
+            return;
+        }
+
+        let family: SharedString = self.font_family.clone().into();
+        let measure = |text: &'static str, weight: FontWeight, style: FontStyle| {
+            let text_run = TextRun {
+                len: text.len(),
+                font: Font {
+                    family: family.clone(),
+                    features: FontFeatures::disable_ligatures(),
+                    fallbacks: None,
+                    weight,
+                    style,
+                },
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_line(text.into(), self.font_size, &[text_run], None)
         };
 
-        let text_run = TextRun {
-            len: "│".len(),
-            font,
-            color: gpui::black(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-
-        // Shape the box-drawing character to get cell metrics
-        let shaped = window
-            .text_system()
-            .shape_line("│".into(), self.font_size, &[text_run], None);
+        // Measure using '│' (U+2502, BOX DRAWINGS LIGHT VERTICAL), which spans
+        // the full cell height in terminal fonts.
+        let shaped = measure("│", FontWeight::NORMAL, FontStyle::Normal);
 
         // Get the width from the shaped line
         if shaped.width > px(0.0) {
@@ -276,13 +298,31 @@ impl TerminalRenderer {
         if line_height > px(0.0) {
             self.cell_height = line_height * self.line_height_multiplier;
         }
+
+        // Verify ASCII advances match cell_width across styles before batching
+        // runs; proportional fallback fonts otherwise drift out of their cells.
+        let is_mono_style = |weight, style| {
+            let narrow = measure("i", weight, style).width;
+            let wide = measure("m", weight, style).width;
+            (narrow - self.cell_width).abs() <= px(0.5)
+                && (wide - self.cell_width).abs() <= px(0.5)
+                && (narrow - wide).abs() <= px(0.05)
+        };
+        self.is_monospace = self.cell_width > px(0.0)
+            && is_mono_style(FontWeight::NORMAL, FontStyle::Normal)
+            && is_mono_style(FontWeight::BOLD, FontStyle::Normal)
+            && is_mono_style(FontWeight::NORMAL, FontStyle::Italic)
+            && is_mono_style(FontWeight::BOLD, FontStyle::Italic);
+        self.measured_key = Some((self.font_family.clone(), self.font_size, mult_bits));
     }
 
     /// Layout cells into batched text runs and background rects for a single row.
     ///
-    /// This method processes a row of terminal cells and groups adjacent cells
-    /// with identical styling into batched runs. It also collects background
-    /// rectangles that need to be painted.
+    /// Groups adjacent printable ASCII cells with matching foreground color and
+    /// style into [`BatchedTextRun`]s when the measured font is monospace, and
+    /// emits single-cell runs for wide characters, combining marks, non-ASCII
+    /// glyphs or non-monospace fonts. Box-drawing characters and empty cells
+    /// are omitted from text runs.
     ///
     /// # Arguments
     ///
@@ -294,77 +334,113 @@ impl TerminalRenderer {
     ///
     /// A tuple of `(backgrounds, text_runs)` where:
     /// - `backgrounds` is a vector of merged background rectangles
-    /// - `text_runs` is a vector of batched text runs
+    /// - `text_runs` is a vector of text runs to shape and paint
     pub fn layout_row(
         &self,
         row: usize,
         cells: impl Iterator<Item = (usize, Cell)>,
         colors: &Colors,
     ) -> (Vec<BackgroundRect>, Vec<BatchedTextRun>) {
-        let mut backgrounds = Vec::new();
-        let mut text_runs = Vec::new();
+        self.layout_row_cells(row, cells, colors, None, self.is_monospace)
+    }
+
+    fn layout_row_cells(
+        &self,
+        row: usize,
+        cells: impl Iterator<Item = (usize, Cell)>,
+        colors: &Colors,
+        skip_bg: Option<Hsla>,
+        batch_ascii: bool,
+    ) -> (Vec<BackgroundRect>, Vec<BatchedTextRun>) {
+        let mut backgrounds: Vec<BackgroundRect> = Vec::new();
+        let mut text_runs: Vec<BatchedTextRun> = Vec::new();
 
         let mut current_run: Option<BatchedTextRun> = None;
-        let mut current_bg: Option<BackgroundRect> = None;
+        let mut run_end_col = 0usize;
+        let mut pending_spaces = 0usize;
 
         for (col, cell) in cells {
-            // Extract cell styling
-            let fg_color = self.palette.resolve(cell.fg, colors);
             let bg_color = self.palette.resolve(cell.bg, colors);
-            let bold = cell.flags.contains(Flags::BOLD);
-            let italic = cell.flags.contains(Flags::ITALIC);
-            let underline = cell.flags.contains(Flags::UNDERLINE);
-
-            // Get the character (or space if empty)
-            let ch = if cell.c == ' ' || cell.c == '\0' {
-                ' '
-            } else {
-                cell.c
-            };
-
-            // Handle background rectangles
-            if let Some(ref mut bg_rect) = current_bg {
-                if bg_rect.color == bg_color && bg_rect.end_col == col {
-                    // Extend current background
+            if skip_bg != Some(bg_color) {
+                if let Some(bg_rect) = backgrounds.last_mut()
+                    && bg_rect.color == bg_color
+                    && bg_rect.end_col == col
+                {
                     bg_rect.end_col = col + 1;
                 } else {
-                    // Save current background and start new one
-                    backgrounds.push(bg_rect.clone());
-                    current_bg = Some(BackgroundRect {
+                    backgrounds.push(BackgroundRect {
                         start_col: col,
                         end_col: col + 1,
                         row,
                         color: bg_color,
                     });
                 }
-            } else {
-                // Start new background
-                current_bg = Some(BackgroundRect {
-                    start_col: col,
-                    end_col: col + 1,
-                    row,
-                    color: bg_color,
-                });
             }
 
-            // Spacers occupy the background but have no glyph of their own.
-            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+            let flags = cell.flags;
+            if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                if let Some(run) = current_run.take() {
+                    text_runs.push(run);
+                }
+                pending_spaces = 0;
                 continue;
             }
 
-            // Handle text runs
-            if let Some(ref mut run) = current_run {
-                if run.fg_color == fg_color
-                    && run.bg_color == bg_color
+            let ch = cell.c;
+            if box_drawing::is_box_drawing_char(ch) {
+                if let Some(run) = current_run.take() {
+                    text_runs.push(run);
+                }
+                pending_spaces = 0;
+                continue;
+            }
+
+            if ch == ' ' || ch == '\0' {
+                if batch_ascii
+                    && let Some(ref run) = current_run
+                    && !run.underline
+                    && run_end_col == col
+                {
+                    pending_spaces += 1;
+                    run_end_col = col + 1;
+                } else {
+                    if let Some(run) = current_run.take() {
+                        text_runs.push(run);
+                    }
+                    pending_spaces = 0;
+                }
+                continue;
+            }
+
+            let fg_color = self.palette.resolve(cell.fg, colors);
+            let bold = flags.contains(Flags::BOLD);
+            let italic = flags.contains(Flags::ITALIC);
+            let underline = flags.contains(Flags::UNDERLINE);
+
+            let can_batch = batch_ascii
+                && ch.is_ascii_graphic()
+                && !flags.contains(Flags::WIDE_CHAR)
+                && cell.zerowidth().is_none();
+
+            if can_batch {
+                if let Some(ref mut run) = current_run
+                    && run_end_col == col
+                    && run.fg_color == fg_color
                     && run.bold == bold
                     && run.italic == italic
                     && run.underline == underline
                 {
-                    // Extend current run
+                    for _ in 0..pending_spaces {
+                        run.text.push(' ');
+                    }
+                    pending_spaces = 0;
                     run.text.push(ch);
+                    run_end_col = col + 1;
                 } else {
-                    // Save current run and start new one
-                    text_runs.push(run.clone());
+                    if let Some(run) = current_run.take() {
+                        text_runs.push(run);
+                    }
+                    pending_spaces = 0;
                     current_run = Some(BatchedTextRun {
                         text: ch.to_string(),
                         start_col: col,
@@ -375,11 +451,19 @@ impl TerminalRenderer {
                         italic,
                         underline,
                     });
+                    run_end_col = col + 1;
                 }
             } else {
-                // Start new run
-                current_run = Some(BatchedTextRun {
-                    text: ch.to_string(),
+                if let Some(run) = current_run.take() {
+                    text_runs.push(run);
+                }
+                pending_spaces = 0;
+                let mut text = ch.to_string();
+                if let Some(marks) = cell.zerowidth() {
+                    text.extend(marks);
+                }
+                text_runs.push(BatchedTextRun {
+                    text,
                     start_col: col,
                     row,
                     fg_color,
@@ -389,25 +473,13 @@ impl TerminalRenderer {
                     underline,
                 });
             }
-            if let Some(marks) = cell.zerowidth()
-                && let Some(run) = &mut current_run
-            {
-                run.text.extend(marks);
-            }
         }
 
-        // Push final run and background
         if let Some(run) = current_run {
             text_runs.push(run);
         }
-        if let Some(bg) = current_bg {
-            backgrounds.push(bg);
-        }
 
-        // Merge adjacent backgrounds with same color
-        let merged_backgrounds = self.merge_backgrounds(backgrounds);
-
-        (merged_backgrounds, text_runs)
+        (backgrounds, text_runs)
     }
 
     /// Merge adjacent background rects with same color.
@@ -422,6 +494,7 @@ impl TerminalRenderer {
     /// # Returns
     ///
     /// A new vector with merged rectangles
+    #[cfg(test)]
     fn merge_backgrounds(&self, mut rects: Vec<BackgroundRect>) -> Vec<BackgroundRect> {
         if rects.is_empty() {
             return rects;
@@ -493,29 +566,42 @@ impl TerminalRenderer {
             y: bounds.origin.y + padding.top,
         };
 
+        // Calculate vertical offset to center text in cell
+        let base_height = self.cell_height / self.line_height_multiplier;
+        let vertical_offset = (self.cell_height - base_height) / 2.0;
+        let family: SharedString = self.font_family.clone().into();
+        let batch_features = FontFeatures::disable_ligatures();
+
+        let mut cells: Vec<(usize, Cell)> = Vec::with_capacity(num_cols);
+        let mut processed_horizontal: Vec<bool> = Vec::new();
+
         // Iterate over visible lines
         for line_idx in 0..num_lines {
             let line = Line(line_idx as i32 - content.display_offset as i32);
 
-            // Collect cells for this line
-            let cells: Vec<(usize, Cell)> = (0..num_cols)
-                .map(|col_idx| {
-                    let col = Column(col_idx);
-                    let point = AlacPoint::new(line, col);
-                    (col_idx, display_cell(grid[point].clone(), point, &content))
-                })
-                .collect();
+            cells.clear();
+            let mut has_box_drawing = false;
+            for col_idx in 0..num_cols {
+                let col = Column(col_idx);
+                let point = AlacPoint::new(line, col);
+                let cell = display_cell(grid[point].clone(), point, &content);
+                if box_drawing::is_box_drawing_char(cell.c) {
+                    has_box_drawing = true;
+                }
+                cells.push((col_idx, cell));
+            }
 
-            // Layout the row for backgrounds
-            let (backgrounds, _) = self.layout_row(line_idx, cells.iter().cloned(), colors);
+            // Layout merged non-default backgrounds and text runs in one pass.
+            let (backgrounds, text_runs) = self.layout_row_cells(
+                line_idx,
+                cells.iter().cloned(),
+                colors,
+                Some(default_bg),
+                self.is_monospace,
+            );
 
             // Paint backgrounds
             for bg_rect in backgrounds {
-                // Skip if it's the default background color
-                if bg_rect.color == default_bg {
-                    continue;
-                }
-
                 let x = origin.x + self.cell_width * (bg_rect.start_col as f32);
                 let y = origin.y + self.cell_height * (bg_rect.row as f32);
                 let width = self.cell_width * ((bg_rect.end_col - bg_rect.start_col) as f32);
@@ -536,90 +622,73 @@ impl TerminalRenderer {
                 ));
             }
 
-            // Calculate vertical offset to center text in cell
-            // The multiplier adds extra height; we want to distribute it evenly top/bottom
-            let base_height = self.cell_height / self.line_height_multiplier;
-            let vertical_offset = (self.cell_height - base_height) / 2.0;
-
             let y_base = origin.y + self.cell_height * (line_idx as f32);
-            let cy = y_base + self.cell_height / 2.0;
 
-            // Use cells vec for multiple passes (already collected above)
-            let cells_vec = &cells;
+            if has_box_drawing {
+                let cy = y_base + self.cell_height / 2.0;
+                processed_horizontal.clear();
+                processed_horizontal.resize(num_cols, false);
 
-            // First pass: find and draw horizontal spans of box-drawing characters
-            // This draws continuous lines across multiple cells to avoid gaps
-            let mut processed_horizontal: std::collections::HashSet<usize> = std::collections::HashSet::new();
+                // First pass: draw horizontal spans of box-drawing characters
+                let mut i = 0;
+                while i < cells.len() {
+                    let (col_idx, ref cell) = cells[i];
+                    let ch = cell.c;
 
-            let mut i = 0;
-            while i < cells_vec.len() {
-                let (col_idx, ref cell) = cells_vec[i];
-                let ch = cell.c;
+                    if let Some(weight) = box_drawing::get_horizontal_weight(ch) {
+                        let fg_color = self.palette.resolve(cell.fg, colors);
+                        let start_col = col_idx;
+                        let mut end_col = col_idx;
 
-                // Check if this starts a horizontal span
-                if let Some(weight) = box_drawing::get_horizontal_weight(ch) {
+                        let mut j = i + 1;
+                        while j < cells.len() {
+                            let (next_col, ref next_cell) = cells[j];
+                            if next_col != end_col + 1 {
+                                break;
+                            }
+                            let next_fg = self.palette.resolve(next_cell.fg, colors);
+                            if box_drawing::get_horizontal_weight(next_cell.c) == Some(weight)
+                                && next_fg == fg_color
+                            {
+                                end_col = next_col;
+                                j += 1;
+                            } else {
+                                break;
+                            }
+                        }
+
+                        let start_x = origin.x + self.cell_width * (start_col as f32);
+                        let end_x = origin.x + self.cell_width * ((end_col + 1) as f32);
+
+                        box_drawing::draw_horizontal_span(
+                            start_x,
+                            end_x,
+                            cy,
+                            weight,
+                            self.cell_width,
+                            fg_color,
+                            window,
+                        );
+
+                        for flag in &mut processed_horizontal[start_col..=end_col] {
+                            *flag = true;
+                        }
+
+                        i = j;
+                        continue;
+                    }
+                    i += 1;
+                }
+
+                // Second pass: draw vertical components and non-horizontal box chars
+                for (col_idx, cell) in &cells {
+                    let ch = cell.c;
+                    if !box_drawing::is_box_drawing_char(ch) {
+                        continue;
+                    }
+
+                    let x = origin.x + self.cell_width * (*col_idx as f32);
                     let fg_color = self.palette.resolve(cell.fg, colors);
-                    let start_col = col_idx;
-                    let mut end_col = col_idx;
-
-                    // Look ahead for consecutive cells with same horizontal weight
-                    let mut j = i + 1;
-                    while j < cells_vec.len() {
-                        let (next_col, ref next_cell) = cells_vec[j];
-                        // Must be adjacent
-                        if next_col != end_col + 1 {
-                            break;
-                        }
-                        // Must have same horizontal weight and same color
-                        let next_fg = self.palette.resolve(next_cell.fg, colors);
-                        if box_drawing::get_horizontal_weight(next_cell.c) == Some(weight)
-                            && next_fg == fg_color
-                        {
-                            end_col = next_col;
-                            j += 1;
-                        } else {
-                            break;
-                        }
-                    }
-
-                    // Draw the horizontal span
-                    let start_x = origin.x + self.cell_width * (start_col as f32);
-                    let end_x = origin.x + self.cell_width * ((end_col + 1) as f32);
-
-                    box_drawing::draw_horizontal_span(
-                        start_x,
-                        end_x,
-                        cy,
-                        weight,
-                        self.cell_width,
-                        fg_color,
-                        window,
-                    );
-
-                    // Mark these columns as having horizontal drawn
-                    for col in start_col..=end_col {
-                        processed_horizontal.insert(col);
-                    }
-
-                    // Skip past this span
-                    i = j;
-                    continue;
-                }
-                i += 1;
-            }
-
-            // Second pass: draw vertical components and non-horizontal box chars
-            for (col_idx, cell) in cells_vec.iter() {
-                let ch = cell.c;
-
-                if ch == ' ' || ch == '\0' {
-                    continue;
-                }
-
-                let x = origin.x + self.cell_width * (*col_idx as f32);
-                let fg_color = self.palette.resolve(cell.fg, colors);
-
-                if box_drawing::is_box_drawing_char(ch) {
                     let cell_bounds = Bounds {
                         origin: Point { x, y: y_base },
                         size: Size {
@@ -628,8 +697,7 @@ impl TerminalRenderer {
                         },
                     };
 
-                    if processed_horizontal.contains(col_idx) {
-                        // Horizontal already drawn, just draw vertical components
+                    if processed_horizontal[*col_idx] {
                         box_drawing::draw_vertical_components(
                             ch,
                             cell_bounds,
@@ -638,7 +706,6 @@ impl TerminalRenderer {
                             window,
                         );
                     } else {
-                        // Not part of a horizontal span, draw the whole character
                         box_drawing::draw_box_character(
                             ch,
                             cell_bounds,
@@ -647,62 +714,43 @@ impl TerminalRenderer {
                             window,
                         );
                     }
-                    continue;
                 }
             }
 
-            // Third pass: draw regular text characters
-            for (col_idx, cell) in cells_vec.iter() {
-                let ch = cell.c;
-
-                // Skip empty cells and box-drawing (already handled)
-                if ch == ' ' || ch == '\0' || box_drawing::is_box_drawing_char(ch) {
-                    continue;
-                }
-
-                let x = origin.x + self.cell_width * (*col_idx as f32);
-                let fg_color = self.palette.resolve(cell.fg, colors);
-
-                // For regular text, apply vertical offset for centering
-                let y = y_base + vertical_offset;
-
-                // Get cell flags for styling
-                let flags = cell.flags;
-                let bold = flags.contains(alacritty_terminal::term::cell::Flags::BOLD);
-                let italic = flags.contains(alacritty_terminal::term::cell::Flags::ITALIC);
-                let underline = flags.contains(alacritty_terminal::term::cell::Flags::UNDERLINE);
-
-                // Create font with styling
+            // Third pass: paint batched ASCII runs and individual complex glyphs
+            let y = y_base + vertical_offset;
+            for run in text_runs {
+                let x = origin.x + self.cell_width * (run.start_col as f32);
+                let batched_ascii = self.is_monospace && run.text.len() > 1 && run.text.is_ascii();
                 let font = Font {
-                    family: self.font_family.clone().into(),
-                    features: FontFeatures::default(),
+                    family: family.clone(),
+                    features: if batched_ascii {
+                        batch_features.clone()
+                    } else {
+                        FontFeatures::default()
+                    },
                     fallbacks: None,
-                    weight: if bold {
+                    weight: if run.bold {
                         FontWeight::BOLD
                     } else {
                         FontWeight::NORMAL
                     },
-                    style: if italic {
+                    style: if run.italic {
                         FontStyle::Italic
                     } else {
                         FontStyle::Normal
                     },
                 };
 
-                // Create text run for this single character
-                let mut char_str = ch.to_string();
-                if let Some(marks) = cell.zerowidth() {
-                    char_str.extend(marks);
-                }
                 let text_run = TextRun {
-                    len: char_str.len(),
+                    len: run.text.len(),
                     font,
-                    color: fg_color,
+                    color: run.fg_color,
                     background_color: None,
-                    underline: if underline {
+                    underline: if run.underline {
                         Some(UnderlineStyle {
                             thickness: px(1.0),
-                            color: Some(fg_color),
+                            color: Some(run.fg_color),
                             wavy: false,
                         })
                     } else {
@@ -711,14 +759,14 @@ impl TerminalRenderer {
                     strikethrough: None,
                 };
 
-                // Shape and paint the character
-                let text: SharedString = char_str.into();
-                let shaped_line =
-                    window
-                        .text_system()
-                        .shape_line(text, self.font_size, &[text_run], None);
+                let text: SharedString = run.text.into();
+                let shaped_line = window.text_system().shape_line(
+                    text,
+                    self.font_size,
+                    &[text_run],
+                    batched_ascii.then_some(self.cell_width),
+                );
 
-                // Paint at exact cell position (ignore errors)
                 let _ = shaped_line.paint(
                     Point { x, y },
                     self.cell_height,
@@ -905,5 +953,59 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].start_col, 0);
         assert_eq!(merged[0].end_col, 10);
+    }
+
+    #[test]
+    fn layout_row_batches_ascii_and_isolates_complex_or_non_monospace_cells() {
+        use crate::TerminalState;
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut state = TerminalState::new(32, 2, GpuiEventProxy::new(tx));
+        state.process_bytes("ab cd \x1b[4mef gh\x1b[0m 水e\u{301}│x".as_bytes());
+        let mut renderer = TerminalRenderer::new(
+            "JetBrains Mono".to_string(),
+            px(14.0),
+            1.0,
+            ColorPalette::default(),
+        );
+        state.with_term(|term| {
+            let content = term.renderable_content();
+            let row_cells = || {
+                (0..term.columns()).map(|col| {
+                    let point = AlacPoint::new(Line(0), Column(col));
+                    (col, display_cell(term.grid()[point].clone(), point, &content))
+                })
+            };
+
+            // Non-monospace fallback shapes every cell individually.
+            let (_, mono_off) = renderer.layout_row(0, row_cells(), content.colors);
+            let off_texts: Vec<_> = mono_off.iter().map(|r| (r.start_col, r.text.as_str())).collect();
+            assert_eq!(
+                off_texts,
+                [
+                    (0, "a"), (1, "b"), (3, "c"), (4, "d"),
+                    (6, "e"), (7, "f"), (9, "g"), (10, "h"),
+                    (12, "水"), (14, "e\u{301}"), (16, "x"),
+                ],
+            );
+
+            // Monospace batches plain ASCII across spaces, breaks underlined
+            // runs at spaces, keeps wide chars and combining marks isolated,
+            // and omits box-drawing characters.
+            renderer.is_monospace = true;
+            let (_, mono_on) = renderer.layout_row(0, row_cells(), content.colors);
+            let on_texts: Vec<_> = mono_on.iter().map(|r| (r.start_col, r.text.as_str())).collect();
+            assert_eq!(
+                on_texts,
+                [
+                    (0, "ab cd"),
+                    (6, "ef"),
+                    (9, "gh"),
+                    (12, "水"),
+                    (14, "e\u{301}"),
+                    (16, "x"),
+                ],
+            );
+        });
     }
 }

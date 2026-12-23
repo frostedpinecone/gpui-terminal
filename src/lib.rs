@@ -133,7 +133,10 @@
 //!    replies to the PTY in order.
 //!
 //! 3. **Rendering**: On each paint, [`TerminalRenderer`] reads the terminal grid,
-//!    batches cells with identical styling, and draws backgrounds, text, and cursor.
+//!    merges adjacent non-default backgrounds, batches neighbouring ASCII cells
+//!    with identical style on monospace fonts (falling back to per-cell shaping
+//!    for wide characters, combining marks, non-ASCII glyphs and proportional
+//!    fonts), draws box-drawing characters as paths, and paints the cursor.
 //!
 //! ## Configuration
 //!

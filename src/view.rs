@@ -1106,9 +1106,10 @@ impl Render for TerminalView {
         self.track_window_focus(window, cx);
         // Process any pending events
         self.process_events(window, cx);
+        self.renderer.measure_cell(window);
 
         let state = self.state.term_arc();
-        let mut renderer = self.renderer.clone();
+        let renderer = self.renderer.clone();
         let geometry = self.geometry.clone();
         let resize_callback = self.resize_callback.clone();
         let padding = self.config.padding;
@@ -1135,7 +1136,6 @@ impl Render for TerminalView {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
-                        renderer.measure_cell(window);
                         geometry.set(Some(Geometry {
                             origin: bounds.origin + point(padding.left, padding.top),
                             width: renderer.cell_width,
