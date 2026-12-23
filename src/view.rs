@@ -55,7 +55,7 @@ use crate::link::{self, TerminalLink};
 use crate::render::TerminalRenderer;
 use crate::mouse;
 use crate::stream::{self, Output};
-use crate::terminal::{TermDimensions, TerminalState};
+use crate::terminal::{TermDimensions, TerminalState, repair_grid};
 use alacritty_terminal::event::{Event, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Point as GridPoint, Side};
@@ -1144,12 +1144,14 @@ impl Render for TerminalView {
                         let mut term = state.lock();
                         if cols != term.columns() || rows != term.screen_lines() {
                             term.resize(size);
+                            repair_grid(&mut term);
                             drop(term);
                             if let Some(callback) = &resize_callback {
                                 callback(cols, rows);
                             }
                             term = state.lock();
                         }
+                        repair_grid(&mut term);
                         renderer.paint(bounds, padding, &term, window, cx);
                     },
                 )

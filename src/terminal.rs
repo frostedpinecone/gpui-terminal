@@ -46,7 +46,9 @@
 
 use crate::ansi::TerminalHandler;
 use crate::event::GpuiEventProxy;
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::Column;
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
 use parking_lot::Mutex;
@@ -223,6 +225,7 @@ impl TerminalState {
         let mut term = self.term.lock();
         let mut handler = TerminalHandler { term: &mut term, events: &self.event_proxy };
         self.parser.advance(&mut handler, bytes);
+        repair_grid(&mut term);
         self.remember(&term);
     }
 
@@ -246,6 +249,7 @@ impl TerminalState {
         let mut term = self.term.lock();
         let mut handler = TerminalHandler { term: &mut term, events: &self.event_proxy };
         self.parser.stop_sync(&mut handler);
+        repair_grid(&mut term);
         self.remember(&term);
     }
 
@@ -380,6 +384,7 @@ impl TerminalState {
         let mut term = self.term.lock();
         self.remember(&term);
         let result = f(&mut term);
+        repair_grid(&mut term);
         self.remember(&term);
         result
     }
@@ -428,6 +433,18 @@ impl TerminalState {
     /// A cloned `Arc<Mutex<Term<GpuiEventProxy>>>`.
     pub fn term_arc(&self) -> Arc<Mutex<Term<GpuiEventProxy>>> {
         Arc::clone(&self.term)
+    }
+}
+
+/// Clamp scrollback offset and clear orphaned wide-char spacers at column 0
+/// that Alacritty 0.25.1 can leave behind and later panic on while rendering.
+pub(crate) fn repair_grid(term: &mut Term<GpuiEventProxy>) {
+    if term.grid().display_offset() > term.grid().history_size() {
+        term.scroll_display(Scroll::Delta(0));
+    }
+    let cursor = term.grid().cursor.point;
+    if cursor.column == Column(0) {
+        term.grid_mut()[cursor].flags.remove(Flags::WIDE_CHAR_SPACER);
     }
 }
 

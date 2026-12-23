@@ -31,8 +31,13 @@ pub(crate) fn selection_text(term: &Term<GpuiEventProxy>) -> Option<String> {
         let visible = |first, last| {
             term.bounds_to_string(Point::new(line, Column(first)), Point::new(line, Column(last)))
         };
-        let mut run = start;
         let end = end.min(row.line_length().0);
+        if start == 0 {
+            while start < end && row[Column(start)].flags.contains(Flags::WIDE_CHAR_SPACER) {
+                start += 1;
+            }
+        }
+        let mut run = start;
         for col in start..end {
             let flags = row[Column(col)].flags;
             if col < run || !flags.intersects(Flags::HIDDEN | Flags::LEADING_WIDE_CHAR_SPACER) {
@@ -241,6 +246,25 @@ mod tests {
             selection.update(spacer, Side::Right);
             term.selection = Some(selection);
             assert_eq!(selection_text(term).unwrap(), "  ");
+        });
+    }
+
+    #[test]
+    fn copying_skips_orphaned_wide_spacer_in_column_zero() {
+        let (tx, _rx) = channel();
+        let mut state = TerminalState::new(8, 2, GpuiEventProxy::new(tx));
+        // Deleting one cell of a wide character leaves its spacer at column 0,
+        // and moving to the next line keeps it there even if the cursor moves.
+        state.process_bytes("水ab\r\x1b[P\r\n".as_bytes());
+        state.with_term_mut(|term| {
+            let line0 = Point::new(Line(0), Column(0));
+            let selection = Selection::new(SelectionType::Lines, line0, Side::Left);
+            term.selection = Some(selection);
+            let copied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                selection_text(term)
+            }))
+            .expect("selection_text panicked on column-0 wide spacer");
+            assert_eq!(copied.as_deref(), Some("ab\n"));
         });
     }
 }
