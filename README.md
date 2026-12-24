@@ -154,6 +154,20 @@ changes. Run only these tests.
 cargo test --locked --lib window_tests
 ```
 
+## Demo check
+
+Run the two program outputs that once crashed the widget in the standalone
+demo on a private X11 display. The [check](scripts/demo-live-check.sh)
+needs Xvfb, xrandr, xdotool and ImageMagick. Its output folder must be new
+or empty and receives the demo's log and captures for each run.
+
+```sh
+out="$HOME/Projects/_agent-output/gpui-terminal/$(date +%F-%H%M)-demo" && \
+cargo build --locked --bin gpui-terminal && \
+scripts/demo-live-check.sh "$out" && \
+echo OK;
+```
+
 ## Clipboard tests
 
 The default test suite leaves the desktop clipboard alone. On Linux, run
