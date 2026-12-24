@@ -78,9 +78,14 @@ For other formats, such as Java stack frames or issue numbers, pass
 and the byte offset of the clicked character, and runs before the built-in
 formats. They still apply when it returns `None`.
 
+The view does not accept text from input methods such as IBus or Fcitx.
+
 ## Configuration
 
 Set the initial dimensions, history limit, font and colours together.
+Name a monospace font that is installed. On Linux, GPUI 0.3.0 draws the
+generic name `monospace`, which is also the default, and missing fonts
+with a proportional font.
 
 ```rust
 let colors = ColorPalette::builder()
@@ -126,6 +131,8 @@ call on a generic stream needs the host or peer to unblock it.
 The default test suite leaves the desktop clipboard alone. On Linux, run
 the [clipboard check](tests/clipboard_x11.rs) on a private X11 display
 with Xvfb, `xvfb-run` with `-d` support, `xauth`, `timeout` and `xclip`.
+It covers the exported `Clipboard` type. The view's copy and paste keys
+use GPUI's clipboard instead.
 
 ```sh
 cargo test --locked --test clipboard_x11 -- --ignored
