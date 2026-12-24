@@ -433,7 +433,8 @@ pub type ExitCallback = Box<dyn Fn(&mut Window, &mut Context<TerminalView>)>;
 /// [`clear`](Self::clear) and [`reset`](Self::reset), and
 /// [`scroll_display`](Self::scroll_display) with [`scroll_state`](Self::scroll_state).
 /// The view leaves right and middle clicks to the host unless the program
-/// tracks the mouse.
+/// tracks the mouse. Holding Shift keeps the mouse for the view and the host
+/// even then, so a Shift+drag selects text in a full-screen program.
 ///
 /// # Thread Safety
 ///
@@ -922,7 +923,9 @@ impl TerminalView {
         window.focus(&self.focus_handle, cx);
         let Some((mut point, side)) = self.hit(event.position) else { return };
         let mode = self.state.mode();
-        if mode.intersects(TermMode::MOUSE_MODE) {
+        // Shift keeps the mouse for the view while a program tracks it, as
+        // xterm does, so text in a full-screen program can be selected.
+        if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
             if let Some(bytes) = mouse::mouse_button_report(
                 event.button, true, point, modifiers(event.modifiers), mode,
             ) && self.send(bytes, cx) {
@@ -993,13 +996,9 @@ impl TerminalView {
         {
             self.link_press = None;
         }
-        if mode.intersects(TermMode::MOUSE_MODE) {
-            if let Some(bytes) = self.mouse_reports.motion(
-                event.pressed_button, point, modifiers(event.modifiers), mode,
-            ) {
-                self.send(bytes, cx);
-            }
-        } else if self.selecting && event.pressed_button == Some(MouseButton::Left) {
+        // A selection the view started keeps its drag, whatever the mode
+        // and whether Shift is still held, and none of it is reported.
+        if self.selecting && event.pressed_button == Some(MouseButton::Left) {
             self.state.with_term_mut(|term| {
                 point.line.0 -= term.grid().display_offset() as i32;
                 if let Some(selection) = &mut term.selection {
@@ -1007,6 +1006,12 @@ impl TerminalView {
                 }
             });
             cx.notify();
+        } else if mode.intersects(TermMode::MOUSE_MODE)
+            && let Some(bytes) = self.mouse_reports.motion(
+                event.pressed_button, point, modifiers(event.modifiers), mode,
+            )
+        {
+            self.send(bytes, cx);
         }
     }
 

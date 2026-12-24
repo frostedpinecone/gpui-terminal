@@ -20,7 +20,8 @@ Terminal panel.
 - Bold, italic, and underline text styles
 - Keyboard input with application cursor mode and modified navigation and function keys
 - Focus notifications when requested by the application (mode 1004)
-- Mouse selection, scrollback and application mouse reporting
+- Mouse selection, scrollback and application mouse reporting, with Shift to
+  select while a program tracks the mouse
 - Ctrl+click events for visible project paths, compiler locations and HTTP(S) links
 - Optional minimum contrast for program colours, and host selection colours
 - Ctrl+Shift+C to copy and Ctrl+Shift+V to paste, including bracketed paste
@@ -73,6 +74,11 @@ its initial state after a program left mouse reporting or the alternate
 screen behind. `scroll_display` and `scroll_state` move through the
 history. Right and middle clicks reach the host, for a context menu,
 unless the program tracks the mouse.
+
+While a program such as Vim or tmux tracks the mouse, it receives the
+mouse. Holding Shift on the press keeps it for the view and the host: a
+Shift+drag selects text, which Ctrl+Shift+C copies, and none of that drag
+is reported to the program.
 
 Subscribe to [`TerminalLink`](src/link.rs) on the view to handle Ctrl+click.
 The widget reads the visible text across soft wraps. It ignores OSC 8

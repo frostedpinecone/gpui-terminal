@@ -662,3 +662,48 @@ fn right_and_middle_presses_reach_the_host_unless_the_program_tracks_the_mouse(c
     fixture.wait_for_typed(cx, b"\x1b[<2;3;2M\x1b[<2;3;2m");
     assert_eq!(*fixture.clicks.borrow(), ["right", "middle"]);
 }
+
+#[gpui::test]
+fn shift_selects_text_while_the_program_tracks_the_mouse(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    fixture.frame(cx);
+    fixture.print("hello world");
+    wait(cx, "the text", |cx| fixture.row(cx, 0) == "hello world");
+    let (h, o, d) = (fixture.cell(cx, 0.2, 0.5), fixture.cell(cx, 4.8, 0.5), fixture.cell(cx, 10.8, 0.5));
+    let selected = |cx: &mut TestAppContext| fixture.terminal.read_with(cx, |view, _| view.selected_text());
+    let (none, shift) = (Modifiers::none(), Modifiers::shift());
+    let mut mouse = fixture.mouse(cx);
+
+    // Without mouse tracking a plain drag selects.
+    mouse.simulate_mouse_down(h, MouseButton::Left, none);
+    mouse.simulate_mouse_move(o, MouseButton::Left, none);
+    mouse.simulate_mouse_up(o, MouseButton::Left, none);
+    assert_eq!(selected(cx).as_deref(), Some("hello"));
+    fixture.terminal.update(cx, |view, cx| view.clear_selection(cx));
+
+    // With it, Shift on the press keeps the whole drag for the view, even
+    // after Shift is let go.
+    fixture.print("\x1b[?1002h\x1b[?1006h");
+    fixture.wait_for_mode(cx, TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE, true);
+    mouse.simulate_mouse_down(h, MouseButton::Left, shift);
+    mouse.simulate_mouse_move(o, MouseButton::Left, shift);
+    assert_eq!(selected(cx).as_deref(), Some("hello"));
+    mouse.simulate_mouse_move(d, MouseButton::Left, none);
+    mouse.simulate_mouse_up(d, MouseButton::Left, none);
+    assert_eq!(selected(cx).as_deref(), Some("hello world"));
+    cx.write_to_clipboard(ClipboardItem::new_string("old".to_string()));
+    fixture.keys(cx, "ctrl-shift-c");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("hello world"));
+
+    // Shift leaves the other buttons to the host as well.
+    mouse.simulate_mouse_down(h, MouseButton::Right, shift);
+    mouse.simulate_mouse_up(h, MouseButton::Right, shift);
+    assert_eq!(*fixture.clicks.borrow(), ["right"]);
+
+    // A plain drag still goes to the program as a press, a move and a
+    // release, and they are the first mouse bytes it receives.
+    mouse.simulate_mouse_down(h, MouseButton::Left, none);
+    mouse.simulate_mouse_move(o, MouseButton::Left, none);
+    mouse.simulate_mouse_up(o, MouseButton::Left, none);
+    fixture.wait_for_typed(cx, b"\x1b[<0;1;1M\x1b[<32;5;1M\x1b[<0;5;1m");
+}

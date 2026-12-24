@@ -165,5 +165,41 @@
       "view::window_tests::a_platform_shortcut_reaches_the_host_and_types_nothing",
       "input::tests::platform_and_function_modified_keys_produce_no_bytes"
     ]
+  },
+  {
+    "name": "shift-press-goes-to-the-program",
+    "file": "src/view.rs",
+    "old": "        if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {",
+    "new": "        if mode.intersects(TermMode::MOUSE_MODE) {",
+    "expect": [
+      "view::window_tests::shift_selects_text_while_the_program_tracks_the_mouse"
+    ]
+  },
+  {
+    "name": "tracked-mouse-takes-over-a-selection-drag",
+    "file": "src/view.rs",
+    "old": "        if self.selecting && event.pressed_button == Some(MouseButton::Left) {",
+    "new": "        if !mode.intersects(TermMode::MOUSE_MODE) && self.selecting && event.pressed_button == Some(MouseButton::Left) {",
+    "expect": [
+      "view::window_tests::shift_selects_text_while_the_program_tracks_the_mouse"
+    ]
+  },
+  {
+    "name": "selection-drag-needs-shift-held",
+    "file": "src/view.rs",
+    "old": "        if self.selecting && event.pressed_button == Some(MouseButton::Left) {",
+    "new": "        if self.selecting\n            && event.pressed_button == Some(MouseButton::Left)\n            && (event.modifiers.shift || !mode.intersects(TermMode::MOUSE_MODE))\n        {",
+    "expect": [
+      "view::window_tests::shift_selects_text_while_the_program_tracks_the_mouse"
+    ]
+  },
+  {
+    "name": "left-press-does-not-start-a-selection",
+    "file": "src/view.rs",
+    "old": "            self.selecting = true;\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::shift_selects_text_while_the_program_tracks_the_mouse"
+    ]
   }
 ]
