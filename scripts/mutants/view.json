@@ -1,0 +1,169 @@
+[
+  {
+    "name": "replies-wait-for-a-frame",
+    "file": "src/view.rs",
+    "old": "                                view.state.process_bytes(&bytes);\n                                view.drain_events(cx);\n",
+    "new": "                                view.state.process_bytes(&bytes);\n",
+    "expect": [
+      "view::window_tests::queries_are_answered_while_the_view_was_never_painted"
+    ]
+  },
+  {
+    "name": "canvas-keeps-the-configured-size",
+    "file": "src/view.rs",
+    "old": "                        if cols != term.columns() || rows != term.screen_lines() {",
+    "new": "                        if false && (cols != term.columns() || rows != term.screen_lines()) {",
+    "expect": [
+      "view::window_tests::the_first_frame_sizes_the_grid_to_the_view"
+    ]
+  },
+  {
+    "name": "reader-sleeps-through-the-deadline",
+    "file": "src/view.rs",
+    "old": "                        receive.with_timeout(wait, cx.background_executor()).await.ok()",
+    "new": "                        Some(receive.await)",
+    "expect": [
+      "view::window_tests::a_synchronized_update_left_open_shows_at_its_deadline"
+    ]
+  },
+  {
+    "name": "expired-update-keeps-its-replies",
+    "file": "src/view.rs",
+    "old": "                        view.state.expire_sync(Instant::now());\n                        view.drain_events(cx);\n",
+    "new": "                        view.state.expire_sync(Instant::now());\n",
+    "expect": [
+      "view::window_tests::a_synchronized_update_left_open_shows_at_its_deadline"
+    ]
+  },
+  {
+    "name": "end-of-output-hides-buffered-text",
+    "file": "src/view.rs",
+    "old": "                                view.state.finish_sync();\n                                view.drain_events(cx);\n                                view.input = None;\n",
+    "new": "                                view.drain_events(cx);\n                                view.input = None;\n",
+    "expect": [
+      "view::window_tests::the_end_of_output_shows_buffered_text_and_reports_the_exit"
+    ]
+  },
+  {
+    "name": "end-of-output-not-announced",
+    "file": "src/view.rs",
+    "old": "                                cx.emit(TerminalEvent::Exit);\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::the_end_of_output_shows_buffered_text_and_reports_the_exit"
+    ]
+  },
+  {
+    "name": "exit-callback-never-runs",
+    "file": "src/view.rs",
+    "old": "                                view.pending.exit = true;\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::the_end_of_output_shows_buffered_text_and_reports_the_exit"
+    ]
+  },
+  {
+    "name": "write-errors-swallowed",
+    "file": "src/view.rs",
+    "old": "                            Output::Error(error) => cx.emit(TerminalEvent::IoError(error)),",
+    "new": "                            Output::Error(_) => {}",
+    "expect": [
+      "view::window_tests::a_failed_write_is_reported_and_later_keys_are_refused"
+    ]
+  },
+  {
+    "name": "refused-input-is-silent",
+    "file": "src/view.rs",
+    "old": "            cx.emit(TerminalEvent::IoError(error.into()));\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::a_failed_write_is_reported_and_later_keys_are_refused"
+    ]
+  },
+  {
+    "name": "release-outside-the-view-ignored",
+    "file": "src/view.rs",
+    "old": "            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::a_drag_that_ends_outside_the_view_releases_the_button_once"
+    ]
+  },
+  {
+    "name": "accepted-press-not-remembered",
+    "file": "src/view.rs",
+    "old": "                self.mouse_reports.pressed(event.button, point);\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::a_drag_that_ends_outside_the_view_releases_the_button_once",
+      "view::window_tests::losing_the_focus_ends_a_drag_before_the_focus_report"
+    ]
+  },
+  {
+    "name": "focus-not-watched",
+    "file": "src/view.rs",
+    "old": "        self.track_window_focus(window, cx);\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::focus_changes_are_reported_while_the_program_asks_for_them",
+      "view::window_tests::losing_the_focus_ends_a_drag_before_the_focus_report"
+    ]
+  },
+  {
+    "name": "focus-gain-unreported",
+    "file": "src/view.rs",
+    "old": "            view.on_focus_change(true, cx);\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::focus_changes_are_reported_while_the_program_asks_for_them",
+      "view::window_tests::losing_the_focus_ends_a_drag_before_the_focus_report"
+    ]
+  },
+  {
+    "name": "focus-loss-unreported",
+    "file": "src/view.rs",
+    "old": "            view.on_focus_change(false, cx);\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::focus_changes_are_reported_while_the_program_asks_for_them",
+      "view::window_tests::losing_the_focus_ends_a_drag_before_the_focus_report"
+    ]
+  },
+  {
+    "name": "wheel-never-scrolls-history",
+    "file": "src/view.rs",
+    "old": "            self.state.with_term_mut(|term| term.scroll_display(Scroll::Delta(lines)));\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::the_wheel_scrolls_history_or_goes_to_the_program"
+    ]
+  },
+  {
+    "name": "wheel-reports-never-sent",
+    "file": "src/view.rs",
+    "old": "            self.send(bytes.repeat(count), cx);\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::the_wheel_scrolls_history_or_goes_to_the_program"
+    ]
+  },
+  {
+    "name": "terminal-swallows-every-key",
+    "file": "src/view.rs",
+    "old": "        if let Some(bytes) = bytes {\n            self.state.with_term_mut(|term| {\n                term.selection = None;",
+    "new": "        cx.stop_propagation();\n        if let Some(bytes) = bytes {\n            self.state.with_term_mut(|term| {\n                term.selection = None;",
+    "expect": [
+      "view::window_tests::a_platform_shortcut_reaches_the_host_and_types_nothing"
+    ]
+  },
+  {
+    "name": "platform-shortcuts-are-typed",
+    "file": "src/input.rs",
+    "old": "    if mods.platform || mods.function {\n        return None;\n    }\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::a_platform_shortcut_reaches_the_host_and_types_nothing",
+      "input::tests::platform_and_function_modified_keys_produce_no_bytes"
+    ]
+  }
+]

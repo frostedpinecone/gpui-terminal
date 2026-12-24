@@ -1329,3 +1329,7 @@ mod tests {
         assert_eq!(paste("a\x03\nb", TermMode::empty()), b"a\x03\rb");
     }
 }
+
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod window_tests;

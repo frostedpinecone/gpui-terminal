@@ -126,6 +126,17 @@ The output queue holds 32 chunks of up to 4 KiB each. Input over the
 streams let the workers stop when the view is dropped. A blocked system
 call on a generic stream needs the host or peer to unblock it.
 
+## Window tests
+
+The default suite also runs the view in GPUI's headless test platform, so
+it needs no display. The [window tests](src/view_tests.rs) feed the view
+program output from memory and send it keys, mouse events and focus
+changes. Run only these tests.
+
+```sh
+cargo test --locked --lib window_tests
+```
+
 ## Clipboard tests
 
 The default test suite leaves the desktop clipboard alone. On Linux, run
