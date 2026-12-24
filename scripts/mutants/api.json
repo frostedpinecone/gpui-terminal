@@ -1,0 +1,202 @@
+[
+  {
+    "name": "written-bytes-leave-the-view-scrolled",
+    "file": "src/view.rs",
+    "old": "            term.scroll_display(Scroll::Bottom);\n        });\n        cx.notify();\n        self.send(bytes.into(), cx)\n",
+    "new": "        });\n        cx.notify();\n        self.send(bytes.into(), cx)\n",
+    "expect": [
+      "view::window_tests::written_and_pasted_text_goes_through_the_input_queue"
+    ]
+  },
+  {
+    "name": "written-bytes-keep-the-selection",
+    "file": "src/view.rs",
+    "old": "            term.selection = None;\n            term.scroll_display(Scroll::Bottom);\n        });\n        cx.notify();\n        self.send(bytes.into(), cx)\n",
+    "new": "            term.scroll_display(Scroll::Bottom);\n        });\n        cx.notify();\n        self.send(bytes.into(), cx)\n",
+    "expect": [
+      "view::window_tests::written_and_pasted_text_goes_through_the_input_queue"
+    ]
+  },
+  {
+    "name": "written-bytes-are-dropped",
+    "file": "src/view.rs",
+    "old": "        self.send(bytes.into(), cx)\n",
+    "new": "        let _ = (bytes.into(), &cx);\n        false\n",
+    "expect": [
+      "view::window_tests::written_and_pasted_text_goes_through_the_input_queue"
+    ]
+  },
+  {
+    "name": "paste-ignores-the-program-mode",
+    "file": "src/view.rs",
+    "old": "        let bytes = paste(text, self.state.mode());",
+    "new": "        let bytes = paste(text, TermMode::empty());",
+    "expect": [
+      "view::window_tests::written_and_pasted_text_goes_through_the_input_queue"
+    ]
+  },
+  {
+    "name": "copy-without-a-selection-empties-the-clipboard",
+    "file": "src/view.rs",
+    "old": "        let Some(text) = self.selected_text() else { return false };",
+    "new": "        let text = self.selected_text().unwrap_or_default();",
+    "expect": [
+      "view::window_tests::the_host_can_select_copy_and_clear_the_selection"
+    ]
+  },
+  {
+    "name": "copy-skips-the-clipboard",
+    "file": "src/view.rs",
+    "old": "        cx.write_to_clipboard(ClipboardItem::new_string(text));\n        true\n",
+    "new": "        let _ = (text, &cx);\n        true\n",
+    "expect": [
+      "view::window_tests::the_host_can_select_copy_and_clear_the_selection"
+    ]
+  },
+  {
+    "name": "select-all-starts-at-the-screen",
+    "file": "src/view.rs",
+    "old": "                let start = GridPoint::new(term.topmost_line(), Column(0));",
+    "new": "                let start = GridPoint::new(Line(0), Column(0));",
+    "expect": [
+      "view::window_tests::the_host_can_select_copy_and_clear_the_selection"
+    ]
+  },
+  {
+    "name": "select-all-takes-blank-rows",
+    "file": "src/view.rs",
+    "old": "                .find(|line| term.grid()[*line].line_length().0 > 0);",
+    "new": "                .next();",
+    "expect": [
+      "view::window_tests::the_host_can_select_copy_and_clear_the_selection"
+    ]
+  },
+  {
+    "name": "clear-selection-does-nothing",
+    "file": "src/view.rs",
+    "old": "        self.state.with_term_mut(|term| term.selection = None);\n        cx.notify();\n",
+    "new": "        cx.notify();\n",
+    "expect": [
+      "view::window_tests::the_host_can_select_copy_and_clear_the_selection"
+    ]
+  },
+  {
+    "name": "clear-keeps-the-history",
+    "file": "src/view.rs",
+    "old": "            Handler::clear_screen(term, ClearMode::Saved);\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::clear_keeps_the_cursor_line_and_reset_starts_over"
+    ]
+  },
+  {
+    "name": "clear-keeps-rows-above-the-cursor",
+    "file": "src/view.rs",
+    "old": "            Handler::scroll_up(term, above as usize);\n",
+    "new": "            let _ = above;\n",
+    "expect": [
+      "view::window_tests::clear_keeps_the_cursor_line_and_reset_starts_over"
+    ]
+  },
+  {
+    "name": "clear-leaves-the-cursor-behind",
+    "file": "src/view.rs",
+    "old": "            term.grid_mut().cursor.point.line = Line(0);\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::clear_keeps_the_cursor_line_and_reset_starts_over"
+    ]
+  },
+  {
+    "name": "clear-wipes-a-full-screen-program",
+    "file": "src/view.rs",
+    "old": "            if term.mode().contains(TermMode::ALT_SCREEN) {\n                return;\n            }\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::clear_keeps_the_cursor_line_and_reset_starts_over"
+    ]
+  },
+  {
+    "name": "reset-keeps-what-the-program-set",
+    "file": "src/view.rs",
+    "old": "        self.state.with_term_mut(Handler::reset_state);\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::clear_keeps_the_cursor_line_and_reset_starts_over",
+      "view::window_tests::the_host_can_select_copy_and_clear_the_selection"
+    ]
+  },
+  {
+    "name": "page-up-scrolls-down",
+    "file": "src/view.rs",
+    "old": "            TerminalScroll::PageUp => Scroll::PageUp,",
+    "new": "            TerminalScroll::PageUp => Scroll::PageDown,",
+    "expect": [
+      "view::window_tests::the_host_can_scroll_through_the_history"
+    ]
+  },
+  {
+    "name": "page-down-scrolls-up",
+    "file": "src/view.rs",
+    "old": "            TerminalScroll::PageDown => Scroll::PageDown,",
+    "new": "            TerminalScroll::PageDown => Scroll::PageUp,",
+    "expect": [
+      "view::window_tests::the_host_can_scroll_through_the_history"
+    ]
+  },
+  {
+    "name": "top-goes-to-the-bottom",
+    "file": "src/view.rs",
+    "old": "            TerminalScroll::Top => Scroll::Top,",
+    "new": "            TerminalScroll::Top => Scroll::Bottom,",
+    "expect": [
+      "view::window_tests::the_host_can_scroll_through_the_history"
+    ]
+  },
+  {
+    "name": "bottom-goes-to-the-top",
+    "file": "src/view.rs",
+    "old": "            TerminalScroll::Bottom => Scroll::Bottom,",
+    "new": "            TerminalScroll::Bottom => Scroll::Top,",
+    "expect": [
+      "view::window_tests::the_host_can_scroll_through_the_history"
+    ]
+  },
+  {
+    "name": "lines-scroll-the-other-way",
+    "file": "src/view.rs",
+    "old": "            TerminalScroll::Lines(lines) => Scroll::Delta(lines),",
+    "new": "            TerminalScroll::Lines(lines) => Scroll::Delta(-lines),",
+    "expect": [
+      "view::window_tests::the_host_can_scroll_through_the_history",
+      "view::window_tests::written_and_pasted_text_goes_through_the_input_queue"
+    ]
+  },
+  {
+    "name": "scroll-state-mixes-offset-and-history",
+    "file": "src/view.rs",
+    "old": "            offset: term.grid().display_offset(),\n            history: term.grid().history_size(),",
+    "new": "            offset: term.grid().history_size(),\n            history: term.grid().display_offset(),",
+    "expect": [
+      "view::window_tests::the_host_can_scroll_through_the_history"
+    ]
+  },
+  {
+    "name": "unused-buttons-stay-with-the-view",
+    "file": "src/view.rs",
+    "old": "        } else {\n            // Not the view's button: a host can open a context menu on it.\n            return;\n        }\n",
+    "new": "        }\n",
+    "expect": [
+      "view::window_tests::right_and_middle_presses_reach_the_host_unless_the_program_tracks_the_mouse"
+    ]
+  },
+  {
+    "name": "mouse-presses-pass-through",
+    "file": "src/view.rs",
+    "old": "            return;\n        }\n        cx.stop_propagation();\n        cx.notify();\n    }\n",
+    "new": "            return;\n        }\n        cx.notify();\n    }\n",
+    "expect": [
+      "view::window_tests::right_and_middle_presses_reach_the_host_unless_the_program_tracks_the_mouse"
+    ]
+  }
+]

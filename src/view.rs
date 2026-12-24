@@ -58,10 +58,11 @@ use crate::stream::{self, Output};
 use crate::terminal::{TermDimensions, TerminalState, repair_grid};
 use alacritty_terminal::event::{Event, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Point as GridPoint, Side};
+use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::cell::LineLength;
 use alacritty_terminal::term::{Config, TermMode};
-use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
+use alacritty_terminal::vte::ansi::{ClearMode, Color, Handler, NamedColor, Rgb};
 use gpui::{Edges, *};
 use std::cell::Cell;
 use std::io::{Read, Write};
@@ -181,6 +182,32 @@ impl Default for TerminalConfig {
             colors: ColorPalette::default(),
         }
     }
+}
+
+/// A step through the scrollback, for [`TerminalView::scroll_display`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerminalScroll {
+    /// Lines towards older output when positive, towards newer when negative.
+    Lines(i32),
+    /// One screen towards older output.
+    PageUp,
+    /// One screen towards newer output.
+    PageDown,
+    /// The oldest line that is kept.
+    Top,
+    /// The live screen.
+    Bottom,
+}
+
+/// Where the view is in its scrollback, from [`TerminalView::scroll_state`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScrollState {
+    /// Lines between the live screen and what the view shows. Zero at the bottom.
+    pub offset: usize,
+    /// Lines of history kept above the screen.
+    pub history: usize,
+    /// Rows the view shows.
+    pub rows: usize,
 }
 
 /// Callback type for PTY resize notifications.
@@ -396,6 +423,17 @@ pub type ExitCallback = Box<dyn Fn(&mut Window, &mut Context<TerminalView>)>;
 /// - [`with_title_callback`](Self::with_title_callback) - Title changes
 /// - [`with_clipboard_store_callback`](Self::with_clipboard_store_callback) - Clipboard writes
 /// - [`with_link_matcher`](Self::with_link_matcher) - Link formats of the host's own
+///
+/// # Driving the view
+///
+/// A host's menus, toolbars and key bindings can act on the view directly:
+/// [`write_bytes`](Self::write_bytes) and [`paste_text`](Self::paste_text),
+/// [`selected_text`](Self::selected_text), [`copy_selection`](Self::copy_selection),
+/// [`select_all`](Self::select_all) and [`clear_selection`](Self::clear_selection),
+/// [`clear`](Self::clear) and [`reset`](Self::reset), and
+/// [`scroll_display`](Self::scroll_display) with [`scroll_state`](Self::scroll_state).
+/// The view leaves right and middle clicks to the host unless the program
+/// tracks the mouse.
 ///
 /// # Thread Safety
 ///
@@ -853,27 +891,17 @@ impl TerminalView {
         let key = &event.keystroke;
         let mods = key.modifiers;
         let clipboard = mods.control && mods.shift && !mods.alt && !mods.platform;
-        let mode = self.state.mode();
-        let bytes = if clipboard && key.key.eq_ignore_ascii_case("c") {
-            if let Some(text) = self.state.with_term(crate::clipboard::selection_text) {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if clipboard && key.key.eq_ignore_ascii_case("c") {
+            self.copy_selection(cx);
+            cx.stop_propagation();
+        } else if clipboard && key.key.eq_ignore_ascii_case("v") {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.paste_text(&text, cx);
             }
             cx.stop_propagation();
-            return;
-        } else if clipboard && key.key.eq_ignore_ascii_case("v") {
+        } else if let Some(bytes) = keystroke_to_bytes(key, self.state.mode()) {
+            self.write_bytes(bytes, cx);
             cx.stop_propagation();
-            cx.read_from_clipboard().and_then(|item| item.text()).map(|text| paste(&text, mode))
-        } else {
-            keystroke_to_bytes(key, mode)
-        };
-        if let Some(bytes) = bytes {
-            self.state.with_term_mut(|term| {
-                term.selection = None;
-                term.scroll_display(Scroll::Bottom);
-            });
-            self.send(bytes, cx);
-            cx.stop_propagation();
-            cx.notify();
         }
     }
 
@@ -914,6 +942,9 @@ impl TerminalView {
                 point.line.0 -= term.grid().display_offset() as i32;
                 term.selection = Some(Selection::new(kind, point, side));
             });
+        } else {
+            // Not the view's button: a host can open a context menu on it.
+            return;
         }
         cx.stop_propagation();
         cx.notify();
@@ -1013,10 +1044,11 @@ impl TerminalView {
         self.state.with_term(|term| (term.columns(), term.screen_lines()))
     }
 
-    /// Resize the terminal to new dimensions.
+    /// Resize the grid of a view that is not painted, such as a hidden one.
     ///
-    /// This method should be called when the terminal view size changes.
-    /// It updates the internal grid and notifies the terminal process of the new size.
+    /// A painted view needs no call: it takes its size from its bounds on
+    /// every frame, which also undoes a size set here. The resize callback
+    /// receives the new size.
     ///
     /// # Arguments
     ///
@@ -1078,6 +1110,129 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Send bytes to the program as if they were typed.
+    ///
+    /// The bytes go through the same bounded queue as the keyboard, in order
+    /// with it. Like typing, this clears the selection and returns the view
+    /// to the live screen. Returns `false` when the bytes were not queued:
+    /// after the output ended, or with a [`TerminalEvent::IoError`] when the
+    /// queue is full.
+    pub fn write_bytes(&mut self, bytes: impl Into<Vec<u8>>, cx: &mut Context<Self>) -> bool {
+        self.state.with_term_mut(|term| {
+            term.selection = None;
+            term.scroll_display(Scroll::Bottom);
+        });
+        cx.notify();
+        self.send(bytes.into(), cx)
+    }
+
+    /// Paste text as Ctrl+Shift+V does.
+    ///
+    /// While the program asks for bracketed paste, the text is wrapped in the
+    /// paste markers and loses its control characters except tab and line
+    /// breaks. Otherwise line breaks become carriage returns. Returns what
+    /// [`write_bytes`](Self::write_bytes) returns.
+    pub fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let bytes = paste(text, self.state.mode());
+        self.write_bytes(bytes, cx)
+    }
+
+    /// The selected text as Ctrl+Shift+C copies it: soft-wrapped rows joined
+    /// and concealed characters blank. `None` without a selection.
+    pub fn selected_text(&self) -> Option<String> {
+        self.state.with_term(crate::clipboard::selection_text)
+    }
+
+    /// Copy the selection to the clipboard. Returns `false`, and leaves the
+    /// clipboard alone, when nothing is selected.
+    pub fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.selected_text() else { return false };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        true
+    }
+
+    /// Select everything from the oldest line of history to the last line
+    /// that has text. An empty terminal has no selection afterwards.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.state.with_term_mut(|term| {
+            let last = (term.topmost_line().0..=term.bottommost_line().0)
+                .rev()
+                .map(Line)
+                .find(|line| term.grid()[*line].line_length().0 > 0);
+            term.selection = last.map(|line| {
+                let start = GridPoint::new(term.topmost_line(), Column(0));
+                let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+                selection.update(GridPoint::new(line, term.last_column()), Side::Right);
+                selection
+            });
+        });
+        cx.notify();
+    }
+
+    /// Remove the selection.
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.state.with_term_mut(|term| term.selection = None);
+        cx.notify();
+    }
+
+    /// Clear the scrollback and everything above the cursor's line, which
+    /// becomes the first row, so a shell's prompt stays in place.
+    ///
+    /// Modes stay as the program set them; see [`reset`](Self::reset). While
+    /// a program uses the alternate screen, only the selection is cleared.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.state.with_term_mut(|term| {
+            term.selection = None;
+            if term.mode().contains(TermMode::ALT_SCREEN) {
+                return;
+            }
+            // Scrolling up from the first row moves the rows above the
+            // cursor into the history, which is cleared next.
+            let above = term.grid().cursor.point.line.0.max(0);
+            Handler::scroll_up(term, above as usize);
+            term.grid_mut().cursor.point.line = Line(0);
+            Handler::clear_screen(term, ClearMode::Saved);
+        });
+        cx.notify();
+    }
+
+    /// Return the terminal to its initial state: both screens and the
+    /// scrollback empty, and every mode the program set back to its default.
+    ///
+    /// Use it after a program ended without restoring the terminal, leaving
+    /// mouse reporting, the alternate screen or a hidden cursor behind. The
+    /// PTY's own line settings are the host's to restore.
+    pub fn reset(&mut self, cx: &mut Context<Self>) {
+        self.state.finish_sync();
+        self.state.with_term_mut(Handler::reset_state);
+        self.mouse_reports = mouse::MouseReports::default();
+        self.selecting = false;
+        self.link_press = None;
+        self.drain_events(cx);
+        cx.notify();
+    }
+
+    /// Move the view through its scrollback without telling the program.
+    pub fn scroll_display(&mut self, scroll: TerminalScroll, cx: &mut Context<Self>) {
+        let scroll = match scroll {
+            TerminalScroll::Lines(lines) => Scroll::Delta(lines),
+            TerminalScroll::PageUp => Scroll::PageUp,
+            TerminalScroll::PageDown => Scroll::PageDown,
+            TerminalScroll::Top => Scroll::Top,
+            TerminalScroll::Bottom => Scroll::Bottom,
+        };
+        self.state.with_term_mut(|term| term.scroll_display(scroll));
+        cx.notify();
+    }
+
+    /// Where the view is in its scrollback.
+    pub fn scroll_state(&self) -> ScrollState {
+        self.state.with_term(|term| ScrollState {
+            offset: term.grid().display_offset(),
+            history: term.grid().history_size(),
+            rows: term.screen_lines(),
+        })
+    }
 }
 
 fn modifiers(mods: Modifiers) -> u8 {

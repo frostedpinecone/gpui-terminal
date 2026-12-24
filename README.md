@@ -25,6 +25,7 @@ Terminal panel.
 - Optional minimum contrast for program colours, and host selection colours
 - Ctrl+Shift+C to copy and Ctrl+Shift+V to paste, including bracketed paste
 - Optional clipboard write callbacks for OSC 52
+- Methods for a host's menus: input, paste, selection, clear, reset and scrolling
 - Dynamic configuration (font size, colors)
 - Bounded input and output queues with background I/O workers
 - Accepts any `Read`/`Write` streams (not tied to a specific PTY library)
@@ -62,6 +63,16 @@ The [standalone demo](src/main.rs) quits on stream closure. A multi-view
 host should retain and reap its child separately. Subscribe to
 `TerminalEvent::Exit` and `TerminalEvent::IoError` on the view for events
 while hidden. Callbacks that take a window run on the next render.
+
+A host's menus, toolbars and key bindings can drive the view. `write_bytes`
+and `paste_text` send input through the same bounded queue as the keyboard.
+`selected_text`, `copy_selection`, `select_all` and `clear_selection` work
+on the selection. `clear` drops the scrollback and everything above the
+cursor's line, so a shell's prompt stays. `reset` returns the terminal to
+its initial state after a program left mouse reporting or the alternate
+screen behind. `scroll_display` and `scroll_state` move through the
+history. Right and middle clicks reach the host, for a context menu,
+unless the program tracks the mouse.
 
 Subscribe to [`TerminalLink`](src/link.rs) on the view to handle Ctrl+click.
 The widget reads the visible text across soft wraps. It ignores OSC 8

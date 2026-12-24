@@ -8,13 +8,13 @@
 //! Import items by name here. `#[gpui::test]` expands to `#[test]`, and a glob
 //! import of gpui would make that name gpui's macro again.
 
-use super::{TerminalConfig, TerminalView};
+use super::{ScrollState, TerminalConfig, TerminalScroll, TerminalView};
 use crate::event::TerminalEvent;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point as GridPoint};
 use alacritty_terminal::term::TermMode;
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    AppContext, ClipboardItem, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     Modifiers, MouseButton, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent,
     Styled, Subscription, TestAppContext, VisualTestContext, Window, WindowHandle, div, point, px,
 };
@@ -70,15 +70,23 @@ struct Host {
     terminal: Entity<TerminalView>,
     elsewhere: FocusHandle,
     keys: Rc<RefCell<Vec<String>>>,
+    clicks: Rc<RefCell<Vec<&'static str>>>,
     _events: Subscription,
 }
 
 impl Render for Host {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let keys = self.keys.clone();
+        let pressed = |button: &'static str| {
+            let clicks = self.clicks.clone();
+            move |_: &gpui::MouseDownEvent, _: &mut Window, _: &mut gpui::App| clicks.borrow_mut().push(button)
+        };
         div()
             .size_full()
             .flex()
+            .on_mouse_down(MouseButton::Left, pressed("left"))
+            .on_mouse_down(MouseButton::Middle, pressed("middle"))
+            .on_mouse_down(MouseButton::Right, pressed("right"))
             .on_key_down(move |event: &KeyDownEvent, _, _| {
                 let platform = if event.keystroke.modifiers.platform { "cmd-" } else { "" };
                 keys.borrow_mut().push(format!("{platform}{}", event.keystroke.key));
@@ -102,6 +110,8 @@ struct Fixture {
     events: Rc<RefCell<Vec<String>>>,
     /// Keystrokes that reached the host.
     keys: Rc<RefCell<Vec<String>>>,
+    /// Mouse presses that reached the host.
+    clicks: Rc<RefCell<Vec<&'static str>>>,
     exit_callback_ran: Rc<Cell<bool>>,
 }
 
@@ -111,9 +121,10 @@ fn open(cx: &mut TestAppContext) -> Fixture {
     let typed = Typed::default();
     let events = Rc::new(RefCell::new(Vec::new()));
     let keys = Rc::new(RefCell::new(Vec::new()));
+    let clicks = Rc::new(RefCell::new(Vec::new()));
     let exit_callback_ran = Rc::new(Cell::new(false));
-    let (writer, log, host_keys, exited) =
-        (typed.clone(), events.clone(), keys.clone(), exit_callback_ran.clone());
+    let (writer, log, host_keys, host_clicks, exited) =
+        (typed.clone(), events.clone(), keys.clone(), clicks.clone(), exit_callback_ran.clone());
     let window = cx.add_window(|_, cx| {
         let terminal = cx.new(|cx| {
             TerminalView::new(writer, Printed(printed, Vec::new()), TerminalConfig::default(), cx)
@@ -127,13 +138,13 @@ fn open(cx: &mut TestAppContext) -> Fixture {
                 _ => return,
             });
         });
-        Host { terminal, elsewhere: cx.focus_handle(), keys: host_keys, _events }
+        Host { terminal, elsewhere: cx.focus_handle(), keys: host_keys, clicks: host_clicks, _events }
     });
     // Focus is only reported in the active window.
     cx.update_window(window.into(), |_, window, _| window.activate_window()).unwrap();
     cx.run_until_parked();
     let terminal = window.read_with(cx, |host, _| host.terminal.clone()).unwrap();
-    Fixture { window, terminal, print: Some(print), typed, events, keys, exit_callback_ran }
+    Fixture { window, terminal, print: Some(print), typed, events, keys, clicks, exit_callback_ran }
 }
 
 /// Polls until `done`, for at most three seconds. The test clock stands still.
@@ -191,6 +202,20 @@ impl Fixture {
                 term.bounds_to_string(GridPoint::new(Line(0), Column(0)), GridPoint::new(Line(0), Column(9)))
             })
         })
+    }
+
+    /// One row of the screen, without trailing blanks.
+    fn row(&self, cx: &mut TestAppContext, row: usize) -> String {
+        self.terminal.read_with(cx, |view, _| {
+            view.state.with_term(|term| {
+                let line = Line(row as i32);
+                term.bounds_to_string(GridPoint::new(line, Column(0)), GridPoint::new(line, term.last_column()))
+            })
+        })
+    }
+
+    fn state(&self, cx: &mut TestAppContext) -> ScrollState {
+        self.terminal.read_with(cx, |view, _| view.scroll_state())
     }
 
     /// Renders and paints one frame. Focus changes are delivered by a frame.
@@ -466,4 +491,174 @@ fn the_wheel_scrolls_history_or_goes_to_the_program(cx: &mut TestAppContext) {
     fixture.wait_for_mode(cx, TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE, true);
     fixture.wheel(cx, -1.);
     fixture.wait_for_typed(cx, b"\x1b[A\x1b[A\x1b[<65;2;2M");
+}
+
+#[gpui::test]
+fn written_and_pasted_text_goes_through_the_input_queue(cx: &mut TestAppContext) {
+    let mut fixture = open(cx);
+    fixture.frame(cx);
+    let rows = fixture.state(cx).rows;
+    fixture.print(&"line\r\n".repeat(rows + 5));
+    wait(cx, "some history", |cx| fixture.state(cx).history >= 5);
+
+    // Like typing, writing returns to the live screen and drops the selection.
+    fixture.terminal.update(cx, |view, cx| {
+        view.scroll_display(TerminalScroll::Lines(3), cx);
+        view.select_all(cx);
+        assert_eq!(view.scroll_state().offset, 3);
+        assert!(view.selected_text().is_some());
+        assert!(view.write_bytes("ls\r", cx));
+        assert_eq!(view.scroll_state().offset, 0);
+        assert_eq!(view.selected_text(), None);
+    });
+    fixture.wait_for_typed(cx, b"ls\r");
+
+    // Pasting follows the mode the program asked for.
+    fixture.terminal.update(cx, |view, cx| assert!(view.paste_text("a\r\nb\n", cx)));
+    fixture.wait_for_typed(cx, b"ls\ra\rb\r");
+    fixture.print("\x1b[?2004h");
+    fixture.wait_for_mode(cx, TermMode::BRACKETED_PASTE, true);
+    fixture.terminal.update(cx, |view, cx| assert!(view.paste_text("x\x03\ny", cx)));
+    let typed = b"ls\ra\rb\r\x1b[200~x\ny\x1b[201~";
+    fixture.wait_for_typed(cx, typed);
+
+    // More than the queue holds is refused and reported.
+    let queued = fixture.terminal.update(cx, |view, cx| view.write_bytes(vec![b'x'; 1024 * 1024 + 1], cx));
+    assert!(!queued);
+    assert_eq!(*fixture.events.borrow(), ["error: Terminal input exceeds the 1 MiB queue limit"]);
+
+    // After the output ended, nothing is queued and nothing more is reported.
+    fixture.print = None;
+    wait(cx, "the exit event", |_| fixture.events.borrow().len() == 2);
+    assert!(!fixture.terminal.update(cx, |view, cx| view.write_bytes("q", cx)));
+    assert!(!fixture.terminal.update(cx, |view, cx| view.paste_text("q", cx)));
+    cx.run_until_parked();
+    assert_eq!(fixture.typed(), typed);
+    assert_eq!(fixture.events.borrow().len(), 2);
+}
+
+#[gpui::test]
+fn the_host_can_select_copy_and_clear_the_selection(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    fixture.frame(cx);
+    let rows = fixture.state(cx).rows;
+    let lines: Vec<String> = (0..rows + 3).map(|n| format!("line {n}")).collect();
+    fixture.print(&format!("{}\r\nlast", lines.join("\r\n")));
+    wait(cx, "the output", |cx| fixture.state(cx).history == 4 && fixture.row(cx, rows - 1) == "last");
+    cx.write_to_clipboard(ClipboardItem::new_string("kept".to_string()));
+    let clipboard = |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text());
+
+    // Nothing is selected, so there is nothing to read or copy.
+    fixture.terminal.update(cx, |view, cx| {
+        assert_eq!(view.selected_text(), None);
+        assert!(!view.copy_selection(cx));
+    });
+    assert_eq!(clipboard(cx).as_deref(), Some("kept"));
+
+    // Everything means the history too, joined as it was printed.
+    let everything = format!("{}\nlast", lines.join("\n"));
+    fixture.terminal.update(cx, |view, cx| {
+        view.select_all(cx);
+        assert_eq!(view.selected_text().as_deref(), Some(everything.as_str()));
+        assert!(view.copy_selection(cx));
+    });
+    assert_eq!(clipboard(cx).as_deref(), Some(everything.as_str()));
+
+    fixture.terminal.update(cx, |view, cx| {
+        view.clear_selection(cx);
+        assert_eq!(view.selected_text(), None);
+        // An empty terminal has nothing to select.
+        view.reset(cx);
+        view.select_all(cx);
+        assert_eq!(view.selected_text(), None);
+    });
+}
+
+#[gpui::test]
+fn clear_keeps_the_cursor_line_and_reset_starts_over(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    fixture.frame(cx);
+    let rows = fixture.state(cx).rows;
+    fixture.print(&format!("{}prompt>", "line\r\n".repeat(rows + 3)));
+    wait(cx, "the output", |cx| fixture.state(cx).history == 4 && fixture.row(cx, rows - 1) == "prompt>");
+    fixture.terminal.update(cx, |view, cx| {
+        view.scroll_display(TerminalScroll::Lines(2), cx);
+        view.select_all(cx);
+        view.clear(cx);
+        assert_eq!(view.scroll_state(), ScrollState { offset: 0, history: 0, rows });
+        assert_eq!(view.selected_text(), None);
+    });
+    assert_eq!(fixture.row(cx, 0), "prompt>");
+    assert!((1..rows).all(|row| fixture.row(cx, row).is_empty()));
+    // The cursor moved up with its line.
+    fixture.print("x");
+    wait(cx, "the next output", |cx| fixture.row(cx, 0) == "prompt>x");
+
+    // A full-screen program's screen is not the view's to clear.
+    fixture.print("\x1b[?1049h\x1b[H\x1b[?1000h\x1b[?25lFULL\r\nsecond");
+    wait(cx, "the alternate screen", |cx| fixture.row(cx, 1) == "second");
+    fixture.terminal.update(cx, |view, cx| view.clear(cx));
+    assert_eq!((fixture.row(cx, 0), fixture.row(cx, 1)), ("FULL".to_string(), "second".to_string()));
+    assert!(fixture.mode(cx).contains(TermMode::ALT_SCREEN | TermMode::MOUSE_REPORT_CLICK));
+    assert!(!fixture.mode(cx).contains(TermMode::SHOW_CURSOR));
+
+    // Reset is for what such a program left behind.
+    fixture.terminal.update(cx, |view, cx| view.reset(cx));
+    let mode = fixture.mode(cx);
+    assert!(!mode.intersects(TermMode::ALT_SCREEN | TermMode::MOUSE_MODE), "{mode:?}");
+    assert!(mode.contains(TermMode::SHOW_CURSOR));
+    assert!((0..rows).all(|row| fixture.row(cx, row).is_empty()));
+    assert_eq!(fixture.state(cx), ScrollState { offset: 0, history: 0, rows });
+}
+
+#[gpui::test]
+fn the_host_can_scroll_through_the_history(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    fixture.frame(cx);
+    let rows = fixture.state(cx).rows;
+    let history = rows * 2 + 1;
+    fixture.print(&"line\r\n".repeat(rows * 3));
+    wait(cx, "the output", |cx| fixture.state(cx).history == history);
+    let mut scroll = |step| {
+        fixture.terminal.update(cx, |view, cx| {
+            view.scroll_display(step, cx);
+            view.scroll_state()
+        })
+    };
+    assert_eq!(scroll(TerminalScroll::Lines(3)), ScrollState { offset: 3, history, rows });
+    assert_eq!(scroll(TerminalScroll::Lines(-1)).offset, 2);
+    assert_eq!(scroll(TerminalScroll::PageUp).offset, 2 + rows);
+    assert_eq!(scroll(TerminalScroll::Top).offset, history);
+    assert_eq!(scroll(TerminalScroll::Lines(5)).offset, history);
+    assert_eq!(scroll(TerminalScroll::PageDown).offset, history - rows);
+    assert_eq!(scroll(TerminalScroll::Bottom).offset, 0);
+    assert_eq!(scroll(TerminalScroll::Lines(-5)).offset, 0);
+
+    // Scrolling tells the program nothing.
+    fixture.focus_terminal(cx);
+    fixture.keys(cx, "z");
+    fixture.wait_for_typed(cx, b"z");
+}
+
+#[gpui::test]
+fn right_and_middle_presses_reach_the_host_unless_the_program_tracks_the_mouse(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    fixture.frame(cx);
+    let cell = fixture.cell(cx, 2.5, 1.5);
+    let mut mouse = fixture.mouse(cx);
+    let mut click = |button| {
+        mouse.simulate_mouse_down(cell, button, Modifiers::none());
+        mouse.simulate_mouse_up(cell, button, Modifiers::none());
+    };
+    click(MouseButton::Right);
+    click(MouseButton::Middle);
+    // The left button selects text, so it stays with the view.
+    click(MouseButton::Left);
+    assert_eq!(*fixture.clicks.borrow(), ["right", "middle"]);
+
+    fixture.print("\x1b[?1000h\x1b[?1006h");
+    fixture.wait_for_mode(cx, TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE, true);
+    click(MouseButton::Right);
+    fixture.wait_for_typed(cx, b"\x1b[<2;3;2M\x1b[<2;3;2m");
+    assert_eq!(*fixture.clicks.borrow(), ["right", "middle"]);
 }

@@ -150,8 +150,8 @@
   {
     "name": "terminal-swallows-every-key",
     "file": "src/view.rs",
-    "old": "        if let Some(bytes) = bytes {\n            self.state.with_term_mut(|term| {\n                term.selection = None;",
-    "new": "        cx.stop_propagation();\n        if let Some(bytes) = bytes {\n            self.state.with_term_mut(|term| {\n                term.selection = None;",
+    "old": "            self.write_bytes(bytes, cx);\n            cx.stop_propagation();\n        }\n    }\n",
+    "new": "            self.write_bytes(bytes, cx);\n        }\n        cx.stop_propagation();\n    }\n",
     "expect": [
       "view::window_tests::a_platform_shortcut_reaches_the_host_and_types_nothing"
     ]
