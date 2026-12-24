@@ -1,0 +1,50 @@
+[
+  {
+    "name": "repairs-removed",
+    "file": "src/terminal.rs",
+    "old": "pub(crate) fn repair_grid(term: &mut Term<GpuiEventProxy>) {\n",
+    "new": "pub(crate) fn repair_grid(term: &mut Term<GpuiEventProxy>) {\n    if true {\n        return;\n    }\n",
+    "expect": [
+      "grid_fuzz::known_sequences_can_be_painted",
+      "grid_fuzz::random_sessions_survive_every_view_read"
+    ]
+  },
+  {
+    "name": "scrollback-clamp-removed",
+    "file": "src/terminal.rs",
+    "old": "    if term.grid().display_offset() > term.grid().history_size() {",
+    "new": "    if false && term.grid().display_offset() > term.grid().history_size() {",
+    "expect": [
+      "grid_fuzz::known_sequences_can_be_painted",
+      "grid_fuzz::random_sessions_survive_every_view_read"
+    ]
+  },
+  {
+    "name": "cursor-spacer-repair-removed",
+    "file": "src/terminal.rs",
+    "old": "    if cursor.column == Column(0) {",
+    "new": "    if false && cursor.column == Column(0) {",
+    "expect": [
+      "grid_fuzz::known_sequences_can_be_painted",
+      "grid_fuzz::random_sessions_survive_every_view_read"
+    ]
+  },
+  {
+    "name": "copy-steps-left-of-column-zero",
+    "file": "src/clipboard.rs",
+    "old": "        if start > 0 && row[Column(start)].flags.contains(Flags::WIDE_CHAR_SPACER) {",
+    "new": "        if row[Column(start)].flags.contains(Flags::WIDE_CHAR_SPACER) {",
+    "expect": [
+      "grid_fuzz::random_sessions_survive_every_view_read"
+    ]
+  },
+  {
+    "name": "paint-looks-left-of-column-zero",
+    "file": "src/render.rs",
+    "old": "                && point.column.0 > 0\n",
+    "new": "",
+    "expect": [
+      "grid_fuzz::random_sessions_survive_every_view_read"
+    ]
+  }
+]

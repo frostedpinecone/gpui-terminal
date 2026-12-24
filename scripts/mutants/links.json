@@ -1,0 +1,213 @@
+[
+  {
+    "name": "paren-location-removed",
+    "file": "src/link.rs",
+    "old": "        if matches!(numbers.len(), 1 | 2 | 4) && numbers.iter().all(Option::is_some) {",
+    "new": "        if false && matches!(numbers.len(), 1 | 2 | 4) && numbers.iter().all(Option::is_some) {",
+    "expect": [
+      "link::tests::diagnostic_formats_give_path_line_and_column"
+    ]
+  },
+  {
+    "name": "paren-location-takes-three-numbers",
+    "file": "src/link.rs",
+    "old": "matches!(numbers.len(), 1 | 2 | 4)",
+    "new": "matches!(numbers.len(), 1 | 2 | 3 | 4)",
+    "expect": [
+      "link::tests::diagnostic_formats_give_path_line_and_column"
+    ]
+  },
+  {
+    "name": "paren-location-takes-text",
+    "file": "src/link.rs",
+    "old": " && numbers.iter().all(Option::is_some) {",
+    "new": " {",
+    "expect": [
+      "link::tests::diagnostic_formats_give_path_line_and_column"
+    ]
+  },
+  {
+    "name": "paren-location-after-a-colon",
+    "file": "src/link.rs",
+    "old": "        && !path.contains(':')\n",
+    "new": "",
+    "expect": [
+      "link::tests::diagnostic_formats_give_path_line_and_column"
+    ]
+  },
+  {
+    "name": "paren-location-on-a-network-path",
+    "file": "src/link.rs",
+    "old": "        && !path.starts_with(\"//\")\n",
+    "new": "",
+    "expect": [
+      "link::tests::diagnostic_formats_give_path_line_and_column"
+    ]
+  },
+  {
+    "name": "python-frame-removed",
+    "file": "src/link.rs",
+    "old": "        if let Some(frame) = self.python_frame() {\n            return Some(frame);\n        }\n",
+    "new": "",
+    "expect": [
+      "link::tests::diagnostic_formats_give_path_line_and_column"
+    ]
+  },
+  {
+    "name": "python-frame-without-file-word",
+    "file": "src/link.rs",
+    "old": "        if !before[..open].ends_with(\"File \") || path.starts_with(\"//\") || !plain(path) {",
+    "new": "        if path.starts_with(\"//\") || !plain(path) {",
+    "expect": [
+      "link::tests::diagnostic_formats_give_path_line_and_column"
+    ]
+  },
+  {
+    "name": "python-frame-on-a-network-path",
+    "file": "src/link.rs",
+    "old": "        if !before[..open].ends_with(\"File \") || path.starts_with(\"//\") || !plain(path) {",
+    "new": "        if !before[..open].ends_with(\"File \") || !plain(path) {",
+    "expect": [
+      "link::tests::diagnostic_formats_give_path_line_and_column"
+    ]
+  },
+  {
+    "name": "python-frame-with-hidden-characters",
+    "file": "src/link.rs",
+    "old": "        if !before[..open].ends_with(\"File \") || path.starts_with(\"//\") || !plain(path) {",
+    "new": "        if !before[..open].ends_with(\"File \") || path.starts_with(\"//\") {",
+    "expect": [
+      "link::tests::diagnostic_formats_give_path_line_and_column"
+    ]
+  },
+  {
+    "name": "python-frame-from-its-closing-quote",
+    "file": "src/link.rs",
+    "old": "        let close = rest.find('\"').filter(|&at| at > 0)?;",
+    "new": "        let close = rest.find('\"')?;",
+    "expect": [
+      "link::tests::diagnostic_formats_give_path_line_and_column"
+    ]
+  },
+  {
+    "name": "matcher-runs-last",
+    "file": "src/link.rs",
+    "old": "        matcher\n            .and_then(|matcher| matcher(&self.text.replace(CONCEALED, \" \"), self.offset))\n            .or_else(|| self.link())\n",
+    "new": "        self.link().or_else(|| {\n            matcher.and_then(|matcher| matcher(&self.text.replace(CONCEALED, \" \"), self.offset))\n        })\n",
+    "expect": [
+      "link::tests::a_host_matcher_runs_first_and_sees_the_line_as_displayed"
+    ]
+  },
+  {
+    "name": "matcher-never-called",
+    "file": "src/link.rs",
+    "old": "            .and_then(|matcher| matcher(&self.text.replace(CONCEALED, \" \"), self.offset))\n",
+    "new": "            .and_then(|_| None)\n",
+    "expect": [
+      "link::tests::a_host_matcher_runs_first_and_sees_the_line_as_displayed"
+    ]
+  },
+  {
+    "name": "matcher-sees-the-concealed-marker",
+    "file": "src/link.rs",
+    "old": "matcher(&self.text.replace(CONCEALED, \" \"), self.offset)",
+    "new": "matcher(&self.text, self.offset)",
+    "expect": [
+      "link::tests::a_host_matcher_runs_first_and_sees_the_line_as_displayed"
+    ]
+  },
+  {
+    "name": "tabs-reach-the-line",
+    "file": "src/link.rs",
+    "old": "            let c = if cell.c == '\\t' { ' ' } else { cell.c };",
+    "new": "            let c = cell.c;",
+    "expect": [
+      "link::tests::a_host_matcher_runs_first_and_sees_the_line_as_displayed"
+    ]
+  },
+  {
+    "name": "concealed-characters-read",
+    "file": "src/link.rs",
+    "old": "                text.push(CONCEALED);",
+    "new": "                text.push(c);",
+    "expect": [
+      "link::tests::only_visible_supported_targets_are_clickable",
+      "link::tests::diagnostic_formats_give_path_line_and_column",
+      "link::tests::a_host_matcher_runs_first_and_sees_the_line_as_displayed"
+    ]
+  },
+  {
+    "name": "concealed-blank-poisons-its-neighbours",
+    "file": "src/link.rs",
+    "old": "            } else if boundary(c) {",
+    "new": "            } else if false && boundary(c) {",
+    "expect": [
+      "link::tests::diagnostic_formats_give_path_line_and_column"
+    ]
+  },
+  {
+    "name": "name-cut-at-the-window-start",
+    "file": "src/link.rs",
+    "old": "        if (start == 0 && self.cut_start) || (end == self.text.len() && self.cut_end) {",
+    "new": "        if end == self.text.len() && self.cut_end {",
+    "expect": [
+      "link::tests::long_lines_keep_tokens_whole_or_give_no_link"
+    ]
+  },
+  {
+    "name": "name-cut-at-the-window-end",
+    "file": "src/link.rs",
+    "old": "        if (start == 0 && self.cut_start) || (end == self.text.len() && self.cut_end) {",
+    "new": "        if start == 0 && self.cut_start {",
+    "expect": [
+      "link::tests::long_lines_keep_tokens_whole_or_give_no_link"
+    ]
+  },
+  {
+    "name": "window-unbounded-after-the-click",
+    "file": "src/link.rs",
+    "old": "        if after >= MAX_CELLS || text.len() > 2 * MAX_BYTES {",
+    "new": "        if text.len() > 2 * MAX_BYTES {",
+    "expect": [
+      "link::tests::long_lines_keep_tokens_whole_or_give_no_link"
+    ]
+  },
+  {
+    "name": "window-unbounded-before-the-click",
+    "file": "src/link.rs",
+    "old": "    for _ in 0..MAX_CELLS {",
+    "new": "    for _ in 0..usize::MAX {",
+    "expect": [
+      "link::tests::long_lines_keep_tokens_whole_or_give_no_link"
+    ]
+  },
+  {
+    "name": "rows-not-joined-after-the-click",
+    "file": "src/link.rs",
+    "old": "        if next == point || (next.line != point.line && !cell.flags.contains(Flags::WRAPLINE)) {",
+    "new": "        if next == point || next.line != point.line {",
+    "expect": [
+      "link::tests::links_follow_soft_wraps_into_history_and_keep_unicode_cells",
+      "link::tests::a_host_matcher_runs_first_and_sees_the_line_as_displayed"
+    ]
+  },
+  {
+    "name": "rows-not-joined-before-the-click",
+    "file": "src/link.rs",
+    "old": "        if prev == point || (prev.line != point.line && !grid[prev].flags.contains(Flags::WRAPLINE)) {",
+    "new": "        if prev == point || prev.line != point.line {",
+    "expect": [
+      "link::tests::links_follow_soft_wraps_into_history_and_keep_unicode_cells",
+      "link::tests::a_host_matcher_runs_first_and_sees_the_line_as_displayed"
+    ]
+  },
+  {
+    "name": "blank-past-the-text-is-clickable",
+    "file": "src/link.rs",
+    "old": "    (offset < text.len()).then_some(Clicked { text, offset, cut_start, cut_end })",
+    "new": "    Some(Clicked { text, offset, cut_start, cut_end })",
+    "expect": [
+      "grid_fuzz::random_sessions_survive_every_view_read"
+    ]
+  }
+]

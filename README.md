@@ -134,6 +134,23 @@ cargo test --locked --test clipboard_x11 -- --ignored
 The check requires one passing test. A missing display or reader leaves
 clipboard behavior untested and makes the command fail.
 
+## Mutation checks
+
+The lists in [scripts/mutants](scripts/mutants) hold small source changes
+that a named test must catch. Check that every list still matches the
+sources and test names. This needs Python 3 and applies no change.
+
+```sh
+python3 -B scripts/check-mutants.py
+```
+
+Apply one list in a disposable copy under `bin/` and report which tests
+catch each change. This rebuilds the crate once per entry, so it is slow.
+
+```sh
+python3 -B scripts/run-mutants.py scripts/mutants/links.json
+```
+
 ## License
 
 MIT OR Apache-2.0

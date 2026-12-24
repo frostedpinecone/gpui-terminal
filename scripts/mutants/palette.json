@@ -1,0 +1,140 @@
+[
+  {
+    "name": "selection-colors-ignored",
+    "file": "src/render.rs",
+    "old": "            Some((background, foreground)) => {\n                cell.bg = background;\n                cell.fg = foreground.unwrap_or(cell.fg);\n            }\n",
+    "new": "            Some(_) => std::mem::swap(&mut cell.fg, &mut cell.bg),\n",
+    "expect": [
+      "render::tests::selection_uses_the_configured_colors_and_swaps_without_them"
+    ]
+  },
+  {
+    "name": "selection-text-color-ignored",
+    "file": "src/render.rs",
+    "old": "                cell.fg = foreground.unwrap_or(cell.fg);\n",
+    "new": "",
+    "expect": [
+      "render::tests::selection_uses_the_configured_colors_and_swaps_without_them"
+    ]
+  },
+  {
+    "name": "selection-text-color-forced",
+    "file": "src/render.rs",
+    "old": "                cell.fg = foreground.unwrap_or(cell.fg);\n",
+    "new": "                cell.fg = foreground.unwrap_or(Color::Named(NamedColor::Foreground));\n",
+    "expect": [
+      "render::tests::selection_uses_the_configured_colors_and_swaps_without_them"
+    ]
+  },
+  {
+    "name": "selection-drops-inverse",
+    "file": "src/render.rs",
+    "old": "    if cell.flags.contains(Flags::INVERSE) {\n        std::mem::swap(&mut cell.fg, &mut cell.bg);\n    }\n    if selected {",
+    "new": "    if selected {",
+    "expect": [
+      "render::tests::selection_uses_the_configured_colors_and_swaps_without_them"
+    ]
+  },
+  {
+    "name": "default-selection-does-not-swap",
+    "file": "src/render.rs",
+    "old": "            None => std::mem::swap(&mut cell.fg, &mut cell.bg),\n        }\n    }\n    if cell.flags.contains(Flags::HIDDEN) {",
+    "new": "            None => {}\n        }\n    }\n    if cell.flags.contains(Flags::HIDDEN) {",
+    "expect": [
+      "render::tests::selection_uses_the_configured_colors_and_swaps_without_them",
+      "render::tests::selecting_either_half_highlights_and_copies_one_wide_glyph"
+    ]
+  },
+  {
+    "name": "selection-text-color-without-background",
+    "file": "src/colors.rs",
+    "old": "        let background = self.selection_background?;\n",
+    "new": "        let background = self.selection_background.or(self.selection_foreground)?;\n",
+    "expect": [
+      "render::tests::selection_uses_the_configured_colors_and_swaps_without_them"
+    ]
+  },
+  {
+    "name": "contrast-never-applied",
+    "file": "src/colors.rs",
+    "old": "        if target <= 1.0 {\n            return foreground;\n        }\n",
+    "new": "        if target <= 21.0 {\n            return foreground;\n        }\n",
+    "expect": [
+      "colors::tests::minimum_contrast_makes_every_default_color_readable_and_keeps_its_hue",
+      "colors::tests::minimum_contrast_moves_away_from_the_background_and_is_off_by_default",
+      "render::tests::minimum_contrast_recolors_text_but_not_block_or_separator_glyphs"
+    ]
+  },
+  {
+    "name": "contrast-stops-short-of-the-ratio",
+    "file": "src/colors.rs",
+    "old": "            Some(shade(passes))\n",
+    "new": "            Some(shade(fails))\n",
+    "expect": [
+      "colors::tests::minimum_contrast_makes_every_default_color_readable_and_keeps_its_hue"
+    ]
+  },
+  {
+    "name": "contrast-jumps-to-the-limit",
+    "file": "src/colors.rs",
+    "old": "            for _ in 0..12 {",
+    "new": "            for _ in 0..0 {",
+    "expect": [
+      "colors::tests::minimum_contrast_makes_every_default_color_readable_and_keeps_its_hue"
+    ]
+  },
+  {
+    "name": "contrast-moves-toward-the-background",
+    "file": "src/colors.rs",
+    "old": "        let (first, second) = if front >= back { (1.0, 0.0) } else { (0.0, 1.0) };",
+    "new": "        let (first, second) = if front < back { (1.0, 0.0) } else { (0.0, 1.0) };",
+    "expect": [
+      "colors::tests::minimum_contrast_moves_away_from_the_background_and_is_off_by_default"
+    ]
+  },
+  {
+    "name": "contrast-fallback-picks-the-worse-end",
+    "file": "src/colors.rs",
+    "old": "            let white = contrast(1.0, back) >= contrast(0.0, back);",
+    "new": "            let white = contrast(1.0, back) < contrast(0.0, back);",
+    "expect": [
+      "colors::tests::minimum_contrast_moves_away_from_the_background_and_is_off_by_default"
+    ]
+  },
+  {
+    "name": "contrast-accepts-values-that-are-not-ratios",
+    "file": "src/colors.rs",
+    "old": "        self.palette.minimum_contrast = if ratio.is_finite() { ratio.clamp(1.0, 21.0) } else { 1.0 };",
+    "new": "        self.palette.minimum_contrast = ratio;",
+    "expect": [
+      "colors::tests::minimum_contrast_moves_away_from_the_background_and_is_off_by_default"
+    ]
+  },
+  {
+    "name": "contrast-recolors-graphics",
+    "file": "src/render.rs",
+    "old": "            if contrast && !matches!(ch as u32, 0x2580..=0x259F | 0xE0B0..=0xE0D4) {",
+    "new": "            if contrast {",
+    "expect": [
+      "render::tests::minimum_contrast_recolors_text_but_not_block_or_separator_glyphs"
+    ]
+  },
+  {
+    "name": "contrast-memo-ignores-the-background",
+    "file": "src/render.rs",
+    "old": "                    Some((text, background, color)) if text == fg_color && background == bg_color => color,",
+    "new": "                    Some((text, _, color)) if text == fg_color => color,",
+    "expect": [
+      "render::tests::minimum_contrast_recolors_text_but_not_block_or_separator_glyphs"
+    ]
+  },
+  {
+    "name": "contrast-memo-ignores-the-text-color",
+    "file": "src/render.rs",
+    "old": "                    Some((text, background, color)) if text == fg_color && background == bg_color => color,",
+    "new": "                    Some((_, background, color)) if background == bg_color => color,",
+    "expect": [
+      "render::tests::minimum_contrast_recolors_text_but_not_block_or_separator_glyphs"
+    ]
+  }
+]
