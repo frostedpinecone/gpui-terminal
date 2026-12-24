@@ -70,7 +70,13 @@ Programs that request mouse reporting keep their own Ctrl+click behavior.
 
 The host decides which destinations to open. Resolve file paths against a
 known directory and check that they stay in the project. Locations such as
-`src/main.rs:12:3` use one-based lines and columns.
+`src/main.rs:12:3` use one-based lines and columns. The widget also reads
+`src/app.ts(12,5)` and Python's `File "x.py", line 12`.
+
+For other formats, such as Java stack frames or issue numbers, pass
+`with_link_matcher` a function. It receives the clicked line as displayed
+and the byte offset of the clicked character, and runs before the built-in
+formats. They still apply when it returns `None`.
 
 ## Configuration
 

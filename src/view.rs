@@ -51,7 +51,7 @@
 use crate::colors::ColorPalette;
 use crate::event::{GpuiEventProxy, TerminalEvent};
 use crate::input::keystroke_to_bytes;
-use crate::link::{self, TerminalLink};
+use crate::link::{self, LinkMatcher, TerminalLink};
 use crate::render::TerminalRenderer;
 use crate::mouse;
 use crate::stream::{self, Output};
@@ -395,6 +395,7 @@ pub type ExitCallback = Box<dyn Fn(&mut Window, &mut Context<TerminalView>)>;
 /// - [`with_bell_callback`](Self::with_bell_callback) - Terminal bell
 /// - [`with_title_callback`](Self::with_title_callback) - Title changes
 /// - [`with_clipboard_store_callback`](Self::with_clipboard_store_callback) - Clipboard writes
+/// - [`with_link_matcher`](Self::with_link_matcher) - Link formats of the host's own
 ///
 /// # Thread Safety
 ///
@@ -417,6 +418,7 @@ pub struct TerminalView {
     mouse_reports: mouse::MouseReports,
     selecting: bool,
     link_press: Option<(GridPoint, Side, TerminalLink)>,
+    link_matcher: Option<LinkMatcher>,
     scroll_remainder: f32,
     pending: Pending,
 
@@ -575,6 +577,7 @@ impl TerminalView {
             mouse_reports: mouse::MouseReports::default(),
             selecting: false,
             link_press: None,
+            link_matcher: None,
             scroll_remainder: 0.,
             pending: Pending::default(),
             event_rx,
@@ -728,6 +731,37 @@ impl TerminalView {
         callback: impl Fn(&mut Window, &mut Context<TerminalView>) + 'static,
     ) -> Self {
         self.exit_callback = Some(Box::new(callback));
+        self
+    }
+
+    /// Set a matcher for link formats the widget does not know.
+    ///
+    /// On a Ctrl+click the matcher runs before the built-in parser. It
+    /// receives the clicked line as displayed (soft-wrapped rows joined,
+    /// concealed cells blank) and the byte offset of the clicked character.
+    /// Return a [`TerminalLink`] to emit it, or `None` to fall back to the
+    /// built-in formats. The matcher sees text a program printed, so treat
+    /// it as untrusted.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// terminal.with_link_matcher(|line, offset| {
+    ///     // `at com.example.Main.run(Main.java:42)`
+    ///     let open = line[..offset].rfind('(')?;
+    ///     let (file, number) = line[open + 1..].split_once(')')?.0.split_once(':')?;
+    ///     Some(TerminalLink::File {
+    ///         path: source_root.join(file),
+    ///         line: number.parse().ok(),
+    ///         column: None,
+    ///     })
+    /// })
+    /// ```
+    pub fn with_link_matcher(
+        mut self,
+        matcher: impl Fn(&str, usize) -> Option<TerminalLink> + 'static,
+    ) -> Self {
+        self.link_matcher = Some(Box::new(matcher));
         self
     }
 
@@ -893,7 +927,8 @@ impl TerminalView {
         {
             return None;
         }
-        self.state.with_term(|term| link::at(term, point))
+        let clicked = self.state.with_term(|term| link::clicked(term, point))?;
+        clicked.resolve(self.link_matcher.as_ref())
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {

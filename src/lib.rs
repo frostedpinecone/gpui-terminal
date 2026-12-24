@@ -271,6 +271,7 @@
 //! - **Bell**: `with_bell_callback` - Terminal bell (BEL character)
 //! - **Title**: `with_title_callback` - Window title changes (OSC 0/2)
 //! - **Clipboard**: `with_clipboard_store_callback` - Clipboard write requests (OSC 52)
+//! - **Links**: `with_link_matcher` - Ctrl+click formats of the host's own
 //!
 //! ## Dynamic Configuration
 //!
@@ -367,7 +368,7 @@ pub mod view;
 pub use clipboard::Clipboard;
 pub use colors::{ColorPalette, ColorPaletteBuilder};
 pub use event::{GpuiEventProxy, TerminalEvent};
-pub use link::TerminalLink;
+pub use link::{LinkMatcher, TerminalLink};
 pub use render::TerminalRenderer;
 pub use terminal::TerminalState;
 pub use view::{
