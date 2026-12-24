@@ -813,7 +813,7 @@ impl TerminalRenderer {
     }
 }
 
-fn display_cell(mut cell: Cell, point: AlacPoint, content: &RenderableContent<'_>) -> Cell {
+pub(crate) fn display_cell(mut cell: Cell, point: AlacPoint, content: &RenderableContent<'_>) -> Cell {
     let cursor = content.cursor;
     // A wide glyph occupies two cells, but either half can be a drag endpoint.
     let selected = content.selection.is_some_and(|range| {

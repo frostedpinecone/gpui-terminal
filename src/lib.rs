@@ -349,6 +349,8 @@ pub mod box_drawing;
 pub mod clipboard;
 pub mod colors;
 pub mod event;
+#[cfg(test)]
+mod grid_fuzz;
 pub mod input;
 mod link;
 pub mod mouse;
