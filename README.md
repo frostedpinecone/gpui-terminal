@@ -22,6 +22,7 @@ Terminal panel.
 - Focus notifications when requested by the application (mode 1004)
 - Mouse selection, scrollback and application mouse reporting
 - Ctrl+click events for visible project paths, compiler locations and HTTP(S) links
+- Optional minimum contrast for program colours, and host selection colours
 - Ctrl+Shift+C to copy and Ctrl+Shift+V to paste, including bracketed paste
 - Optional clipboard write callbacks for OSC 52
 - Dynamic configuration (font size, colors)
@@ -95,6 +96,17 @@ let config = TerminalConfig {
     colors,
 };
 ```
+
+Add `.minimum_contrast(4.5)` to the palette builder to keep program
+colours readable on your background. Text below that ratio is drawn
+lighter or darker with its hue kept. Box-drawing, block and Powerline
+separator characters keep their exact colours. The default of 1.0 changes
+nothing.
+
+A selection swaps each cell's own colours by default. Set
+`.selection_background(r, g, b)`, and `.selection_foreground(r, g, b)` if
+selected text should also change colour, to use the host's selection
+colours instead.
 
 ## Stream handling
 

@@ -212,6 +212,10 @@
 //!     .build();
 //! ```
 //!
+//! Add `.minimum_contrast(4.5)` to keep program colors readable on your
+//! background, and `.selection_background(..)` with an optional
+//! `.selection_foreground(..)` to draw selections in the host's colors.
+//!
 //! ## Event Handling
 //!
 //! The terminal provides several callback hooks for integration:

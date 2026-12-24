@@ -108,6 +108,17 @@ pub struct ColorPalette {
 
     /// Default cursor color
     cursor: Hsla,
+
+    /// Background for selected cells. Without one, a selection swaps each
+    /// cell's own colors.
+    selection_background: Option<Rgb>,
+
+    /// Text color for selected cells, used only with a selection background
+    selection_foreground: Option<Rgb>,
+
+    /// Lowest contrast ratio allowed between text and its background.
+    /// 1.0 leaves every color as the program set it.
+    minimum_contrast: f32,
 }
 
 impl Default for ColorPalette {
@@ -253,6 +264,9 @@ impl Default for ColorPalette {
             foreground,
             background,
             cursor,
+            selection_background: None,
+            selection_foreground: None,
+            minimum_contrast: 1.0,
         }
     }
 }
@@ -389,6 +403,73 @@ impl ColorPalette {
     pub fn cursor(&self) -> Hsla {
         self.cursor
     }
+
+    /// Gets the lowest contrast ratio allowed between text and its background.
+    pub fn minimum_contrast(&self) -> f32 {
+        self.minimum_contrast
+    }
+
+    /// The configured background and optional text color of selected cells.
+    pub(crate) fn selection_colors(&self) -> Option<(Color, Option<Color>)> {
+        let background = self.selection_background?;
+        Some((Color::Spec(background), self.selection_foreground.map(Color::Spec)))
+    }
+
+    /// Returns `foreground`, made lighter or darker until it reaches the
+    /// minimum contrast against `background`. Hue and saturation are kept.
+    /// The color moves away from the background first, and ends at black or
+    /// white when the ratio is out of reach.
+    pub(crate) fn readable(&self, foreground: Hsla, background: Hsla) -> Hsla {
+        let target = self.minimum_contrast;
+        if target <= 1.0 {
+            return foreground;
+        }
+        let back = luminance(background);
+        let front = luminance(foreground);
+        if contrast(front, back) >= target {
+            return foreground;
+        }
+        let shade = |lightness: f32| Hsla { l: lightness, ..foreground };
+        // Contrast only grows from the first passing lightness to `limit`.
+        let toward = |limit: f32| {
+            if contrast(luminance(shade(limit)), back) < target {
+                return None;
+            }
+            let (mut fails, mut passes) = (foreground.l, limit);
+            for _ in 0..12 {
+                let middle = (fails + passes) / 2.0;
+                if contrast(luminance(shade(middle)), back) >= target {
+                    passes = middle;
+                } else {
+                    fails = middle;
+                }
+            }
+            Some(shade(passes))
+        };
+        let (first, second) = if front >= back { (1.0, 0.0) } else { (0.0, 1.0) };
+        toward(first).or_else(|| toward(second)).unwrap_or_else(|| {
+            let white = contrast(1.0, back) >= contrast(0.0, back);
+            Hsla { h: 0.0, s: 0.0, l: if white { 1.0 } else { 0.0 }, a: foreground.a }
+        })
+    }
+}
+
+/// Relative luminance as WCAG 2 defines it, from 0.0 (black) to 1.0 (white).
+fn luminance(color: Hsla) -> f32 {
+    let rgb = color.to_rgb();
+    let linear = |channel: f32| {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+}
+
+/// WCAG contrast ratio of two relative luminances, from 1.0 to 21.0.
+fn contrast(a: f32, b: f32) -> f32 {
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// Converts an RGB color to GPUI's Hsla color format.
@@ -578,6 +659,33 @@ impl ColorPaletteBuilder {
         self
     }
 
+    /// Sets the background of selected cells. Without one, a selection swaps
+    /// each cell's own foreground and background.
+    pub fn selection_background(mut self, r: u8, g: u8, b: u8) -> Self {
+        self.palette.selection_background = Some(Rgb { r, g, b });
+        self
+    }
+
+    /// Sets the text color of selected cells. It applies only together with
+    /// [`selection_background`](Self::selection_background); otherwise
+    /// selected text keeps its own color.
+    pub fn selection_foreground(mut self, r: u8, g: u8, b: u8) -> Self {
+        self.palette.selection_foreground = Some(Rgb { r, g, b });
+        self
+    }
+
+    /// Sets the lowest contrast ratio allowed between text and its
+    /// background, from 1.0 (off, the default) to 21.0. WCAG asks for 4.5.
+    ///
+    /// Text below the ratio is drawn lighter or darker with its hue kept, so
+    /// programs' colors stay readable on any background. Box-drawing, block
+    /// and Powerline separator characters keep their exact colors, because
+    /// they have to match their neighbours.
+    pub fn minimum_contrast(mut self, ratio: f32) -> Self {
+        self.palette.minimum_contrast = if ratio.is_finite() { ratio.clamp(1.0, 21.0) } else { 1.0 };
+        self
+    }
+
     /// Sets an ANSI color by index (0-15).
     fn set_ansi_color(&mut self, idx: usize, r: u8, g: u8, b: u8) {
         let color = rgb_to_hsla(Rgb { r, g, b });
@@ -662,5 +770,61 @@ mod tests {
         };
         let hsla = palette.resolve(Color::Spec(rgb), &colors);
         assert_eq!(hsla.a, 1.0);
+    }
+
+    fn rgb(r: u8, g: u8, b: u8) -> Hsla {
+        rgb_to_hsla(Rgb { r, g, b })
+    }
+
+    #[test]
+    fn minimum_contrast_makes_every_default_color_readable_and_keeps_its_hue() {
+        let palette = ColorPalette::builder().minimum_contrast(4.5).build();
+        for background in [rgb(0xff, 0xff, 0xff), rgb(0x1e, 0x1e, 0x1e)] {
+            let back = luminance(background);
+            let mut adjusted = 0;
+            for &color in palette.ansi_colors() {
+                let readable = palette.readable(color, background);
+                let ratio = contrast(luminance(readable), back);
+                assert!(ratio >= 4.5, "{color:?} on {background:?} reached only {ratio}");
+                if contrast(luminance(color), back) >= 4.5 {
+                    assert_eq!(readable, color, "a readable color must not change");
+                } else {
+                    adjusted += 1;
+                    assert_eq!((readable.h, readable.s), (color.h, color.s));
+                    // The smallest change that reaches the ratio, not black or white.
+                    assert!(ratio < 4.6, "{color:?} on {background:?} overshot to {ratio}");
+                }
+            }
+            assert!(adjusted >= 6, "only {adjusted} default colors needed help");
+        }
+    }
+
+    #[test]
+    fn minimum_contrast_moves_away_from_the_background_and_is_off_by_default() {
+        let grey = rgb(0x80, 0x80, 0x80);
+        let back = luminance(grey);
+        // Black and white both reach 3:1 on mid grey, so the direction is a choice.
+        let palette = ColorPalette::builder().minimum_contrast(3.0).build();
+        let lighter = palette.readable(rgb(0x90, 0x90, 0x90), grey);
+        let darker = palette.readable(rgb(0x70, 0x70, 0x70), grey);
+        assert!(lighter.l > 0.6 && darker.l < 0.4, "{lighter:?} {darker:?}");
+        assert!(contrast(luminance(lighter), back) >= 3.0);
+        assert!(contrast(luminance(darker), back) >= 3.0);
+
+        // Out of reach: the better of black and white.
+        let strict = ColorPalette::builder().minimum_contrast(21.0).build();
+        assert_eq!(strict.readable(rgb(0x90, 0x90, 0x90), grey).l, 0.0);
+        assert_eq!(strict.readable(rgb(0x30, 0x30, 0x30), rgb(0x20, 0x20, 0x20)).l, 1.0);
+
+        // Off by default, and for values that are not ratios.
+        let red = rgb(0xcc, 0x00, 0x00);
+        for off in [
+            ColorPalette::default(),
+            ColorPalette::builder().minimum_contrast(f32::NAN).build(),
+            ColorPalette::builder().minimum_contrast(0.0).build(),
+        ] {
+            assert_eq!(off.minimum_contrast(), 1.0);
+            assert_eq!(off.readable(red, red), red);
+        }
     }
 }

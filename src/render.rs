@@ -358,6 +358,9 @@ impl TerminalRenderer {
         let mut current_run: Option<BatchedTextRun> = None;
         let mut run_end_col = 0usize;
         let mut pending_spaces = 0usize;
+        // Neighbouring cells mostly share one color pair: (text, background, result).
+        let mut readable: Option<(Hsla, Hsla, Hsla)> = None;
+        let contrast = self.palette.minimum_contrast() > 1.0;
 
         for (col, cell) in cells {
             let bg_color = self.palette.resolve(cell.bg, colors);
@@ -412,7 +415,19 @@ impl TerminalRenderer {
                 continue;
             }
 
-            let fg_color = self.palette.resolve(cell.fg, colors);
+            let mut fg_color = self.palette.resolve(cell.fg, colors);
+            // Block elements and Powerline separators act as graphics. They
+            // keep their exact color, which has to match their neighbours.
+            if contrast && !matches!(ch as u32, 0x2580..=0x259F | 0xE0B0..=0xE0D4) {
+                fg_color = match readable {
+                    Some((text, background, color)) if text == fg_color && background == bg_color => color,
+                    _ => {
+                        let color = self.palette.readable(fg_color, bg_color);
+                        readable = Some((fg_color, bg_color, color));
+                        color
+                    }
+                };
+            }
             let bold = flags.contains(Flags::BOLD);
             let italic = flags.contains(Flags::ITALIC);
             let underline = flags.contains(Flags::UNDERLINE);
@@ -572,6 +587,7 @@ impl TerminalRenderer {
         let family: SharedString = self.font_family.clone().into();
         let batch_features = FontFeatures::disable_ligatures();
 
+        let selection = self.palette.selection_colors();
         let mut cells: Vec<(usize, Cell)> = Vec::with_capacity(num_cols);
         let mut processed_horizontal: Vec<bool> = Vec::new();
 
@@ -584,7 +600,7 @@ impl TerminalRenderer {
             for col_idx in 0..num_cols {
                 let col = Column(col_idx);
                 let point = AlacPoint::new(line, col);
-                let cell = display_cell(grid[point].clone(), point, &content);
+                let cell = display_cell(grid[point].clone(), point, &content, selection);
                 if box_drawing::is_box_drawing_char(cell.c) {
                     has_box_drawing = true;
                 }
@@ -813,7 +829,12 @@ impl TerminalRenderer {
     }
 }
 
-pub(crate) fn display_cell(mut cell: Cell, point: AlacPoint, content: &RenderableContent<'_>) -> Cell {
+pub(crate) fn display_cell(
+    mut cell: Cell,
+    point: AlacPoint,
+    content: &RenderableContent<'_>,
+    selection: Option<(Color, Option<Color>)>,
+) -> Cell {
     let cursor = content.cursor;
     // A wide glyph occupies two cells, but either half can be a drag endpoint.
     let selected = content.selection.is_some_and(|range| {
@@ -824,8 +845,19 @@ pub(crate) fn display_cell(mut cell: Cell, point: AlacPoint, content: &Renderabl
                 && point.column.0 > 0
                 && range.contains(AlacPoint::new(point.line, point.column - 1)))
     });
-    if cell.flags.contains(Flags::INVERSE) != selected {
+    if cell.flags.contains(Flags::INVERSE) {
         std::mem::swap(&mut cell.fg, &mut cell.bg);
+    }
+    if selected {
+        match selection {
+            // The host's selection background, under the cell's own text
+            // color unless a selection text color is set as well.
+            Some((background, foreground)) => {
+                cell.bg = background;
+                cell.fg = foreground.unwrap_or(cell.fg);
+            }
+            None => std::mem::swap(&mut cell.fg, &mut cell.bg),
+        }
     }
     if cell.flags.contains(Flags::HIDDEN) {
         cell.c = ' ';
@@ -864,7 +896,7 @@ mod tests {
                 assert_eq!(crate::clipboard::selection_text(term).unwrap(), "水");
                 let mut content = term.renderable_content();
                 let paint = |col, content: &RenderableContent<'_>| {
-                    display_cell(term.grid()[point(col)].clone(), point(col), content)
+                    display_cell(term.grid()[point(col)].clone(), point(col), content, None)
                 };
                 for half in [0, 1] {
                     assert_eq!(paint(half, &content).bg, Color::Named(NamedColor::Foreground),
@@ -879,6 +911,105 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn selection_uses_the_configured_colors_and_swaps_without_them() {
+        use crate::TerminalState;
+        use alacritty_terminal::index::Side;
+        use alacritty_terminal::selection::{Selection, SelectionType};
+        use alacritty_terminal::vte::ansi::Rgb;
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut state = TerminalState::new(8, 2, GpuiEventProxy::new(tx));
+        // Red text, red inverse text and a default cell outside the selection.
+        state.process_bytes(b"\x1b[31mR\x1b[7mI\x1b[0mx");
+        let red = Color::Named(NamedColor::Red);
+        let (text, page) = (Color::Named(NamedColor::Foreground), Color::Named(NamedColor::Background));
+        let blue = Color::Spec(Rgb { r: 0x1d, g: 0x74, b: 0xa5 });
+        let white = Color::Spec(Rgb { r: 0xff, g: 0xff, b: 0xff });
+        state.with_term_mut(|term| {
+            let point = |col| AlacPoint::new(Line(0), Column(col));
+            let mut selection = Selection::new(SelectionType::Simple, point(0), Side::Left);
+            selection.update(point(1), Side::Right);
+            term.selection = Some(selection);
+            let mut content = term.renderable_content();
+            let colors = |col, selection, content: &RenderableContent<'_>| {
+                let cell = display_cell(term.grid()[point(col)].clone(), point(col), content, selection);
+                (cell.fg, cell.bg)
+            };
+            // Without selection colors each cell swaps its own pair.
+            assert_eq!(colors(0, None, &content), (page, red));
+            assert_eq!(colors(1, None, &content), (red, page));
+            assert_eq!(colors(2, None, &content), (text, page));
+
+            // A selection background keeps the text color the cell showed.
+            assert_eq!(colors(0, Some((blue, None)), &content), (red, blue));
+            assert_eq!(colors(1, Some((blue, None)), &content), (page, blue));
+            assert_eq!(colors(0, Some((blue, Some(white))), &content), (white, blue));
+            assert_eq!(colors(1, Some((blue, Some(white))), &content), (white, blue));
+            assert_eq!(colors(2, Some((blue, Some(white))), &content), (text, page));
+
+            // The block cursor still wins over the selection.
+            content.cursor.point = point(0);
+            assert_eq!(colors(0, Some((blue, Some(white))), &content), (page, Color::Named(NamedColor::Cursor)));
+        });
+
+        let builder = ColorPalette::builder().selection_foreground(0xff, 0xff, 0xff);
+        assert_eq!(builder.clone().build().selection_colors(), None);
+        assert_eq!(
+            builder.selection_background(0x1d, 0x74, 0xa5).build().selection_colors(),
+            Some((blue, Some(white))),
+        );
+    }
+
+    #[test]
+    fn minimum_contrast_recolors_text_but_not_block_or_separator_glyphs() {
+        use crate::TerminalState;
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut state = TerminalState::new(16, 2, GpuiEventProxy::new(tx));
+        // Red text, dark blue text, the same blue on a blue background, then
+        // a full block and a Powerline separator in that blue.
+        state.process_bytes("\x1b[31mxy\x1b[34mab\x1b[44mcd\x1b[49m\u{2588}\u{e0b0}".as_bytes());
+        let [red, blue] = [1, 4].map(|index| ColorPalette::default().ansi_colors()[index]);
+        let layout = |palette: ColorPalette| {
+            let mut renderer = TerminalRenderer::new("x".to_string(), px(14.0), 1.0, palette);
+            renderer.is_monospace = true;
+            state.with_term(|term| {
+                let content = term.renderable_content();
+                let cells = (0..term.columns()).map(|col| {
+                    let point = AlacPoint::new(Line(0), Column(col));
+                    (col, display_cell(term.grid()[point].clone(), point, &content, None))
+                });
+                renderer.layout_row(0, cells, content.colors).1
+            })
+        };
+        let texts = |runs: &[BatchedTextRun]| -> Vec<(usize, String)> {
+            runs.iter().map(|run| (run.start_col, run.text.clone())).collect()
+        };
+        let run = |col, text: &str| (col, text.to_string());
+
+        // Off by default: one blue run across both backgrounds, exact colors.
+        let plain = layout(ColorPalette::default());
+        assert_eq!(texts(&plain), [run(0, "xy"), run(2, "abcd"), run(6, "\u{2588}"), run(7, "\u{e0b0}")]);
+        assert_eq!(plain[0].fg_color, red);
+        assert!(plain[1..].iter().all(|run| run.fg_color == blue));
+
+        let readable = layout(ColorPalette::builder().minimum_contrast(4.5).build());
+        assert_eq!(
+            texts(&readable),
+            [run(0, "xy"), run(2, "ab"), run(4, "cd"), run(6, "\u{2588}"), run(7, "\u{e0b0}")],
+        );
+        // Text keeps its hue and gets lighter, further on the blue background.
+        assert_eq!(readable[0].fg_color.h, red.h);
+        assert!(readable[0].fg_color.l > red.l);
+        assert_eq!(readable[1].fg_color.h, blue.h);
+        assert!(readable[1].fg_color.l > blue.l);
+        assert!(readable[2].fg_color.l > readable[1].fg_color.l);
+        // Graphics keep the color the program chose.
+        assert_eq!(readable[3].fg_color, blue);
+        assert_eq!(readable[4].fg_color, blue);
     }
 
     #[test]
@@ -973,7 +1104,7 @@ mod tests {
             let row_cells = || {
                 (0..term.columns()).map(|col| {
                     let point = AlacPoint::new(Line(0), Column(col));
-                    (col, display_cell(term.grid()[point].clone(), point, &content))
+                    (col, display_cell(term.grid()[point].clone(), point, &content, None))
                 })
             };
 

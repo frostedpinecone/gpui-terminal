@@ -53,7 +53,7 @@ fn paint_reads(term: &Term<GpuiEventProxy>, renderer: &TerminalRenderer) {
         let cells: Vec<_> = (0..grid.columns())
             .map(|col| {
                 let point = Point::new(line, Column(col));
-                (col, display_cell(grid[point].clone(), point, &content))
+                (col, display_cell(grid[point].clone(), point, &content, None))
             })
             .collect();
         let _ = renderer.layout_row(row, cells.into_iter(), content.colors);
