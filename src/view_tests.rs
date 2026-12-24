@@ -64,7 +64,7 @@ impl Write for Typed {
     }
 }
 
-/// A host window: the terminal in its top-left corner, an empty area that
+/// A host window: the terminal with room on every side, an empty area that
 /// can take the focus beside it, and a key handler above both.
 struct Host {
     terminal: Entity<TerminalView>,
@@ -84,6 +84,8 @@ impl Render for Host {
         div()
             .size_full()
             .flex()
+            .pl(px(60.))
+            .pt(px(150.))
             .on_mouse_down(MouseButton::Left, pressed("left"))
             .on_mouse_down(MouseButton::Middle, pressed("middle"))
             .on_mouse_down(MouseButton::Right, pressed("right"))
@@ -387,9 +389,9 @@ fn a_drag_that_ends_outside_the_view_releases_the_button_once(cx: &mut TestAppCo
     mouse.simulate_mouse_move(drag, MouseButton::Left, none);
     mouse.simulate_mouse_move(outside(), MouseButton::Left, none);
     mouse.simulate_mouse_up(outside(), MouseButton::Left, none);
-    // The release is reported at the nearest cell. The pointer's way there,
-    // outside the view, is not.
-    let reports = format!("\x1b[<0;3;2M\x1b[<32;5;2M\x1b[<0;{columns};{rows}m");
+    // Beyond the view the drag goes on at the nearest cell, where the release
+    // is reported too.
+    let reports = format!("\x1b[<0;3;2M\x1b[<32;5;2M\x1b[<32;{columns};{rows}M\x1b[<0;{columns};{rows}m");
     fixture.wait_for_typed(cx, reports.as_bytes());
 
     // A second release outside belongs to nobody. The press gave the view the
@@ -706,4 +708,115 @@ fn shift_selects_text_while_the_program_tracks_the_mouse(cx: &mut TestAppContext
     mouse.simulate_mouse_move(o, MouseButton::Left, none);
     mouse.simulate_mouse_up(o, MouseButton::Left, none);
     fixture.wait_for_typed(cx, b"\x1b[<0;1;1M\x1b[<32;5;1M\x1b[<0;5;1m");
+}
+
+#[gpui::test]
+fn a_drag_continues_beyond_the_sides_of_the_view(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    fixture.frame(cx);
+    fixture.print("abcdef");
+    wait(cx, "the text", |cx| fixture.row(cx, 0) == "abcdef");
+    let columns = fixture.terminal.read_with(cx, |view, _| view.dimensions()).0;
+    let selected = |cx: &mut TestAppContext| fixture.terminal.read_with(cx, |view, _| view.selected_text());
+    let (c, right, left) = (
+        fixture.cell(cx, 2.2, 0.5),
+        fixture.cell(cx, columns as f32 + 6., 0.5),
+        fixture.cell(cx, -4., 0.5),
+    );
+    let none = Modifiers::none();
+    let mut mouse = fixture.mouse(cx);
+
+    // A selection reaches the last column and the first one.
+    mouse.simulate_mouse_down(c, MouseButton::Left, none);
+    mouse.simulate_mouse_move(right, MouseButton::Left, none);
+    assert_eq!(selected(cx).as_deref(), Some("cdef"));
+    mouse.simulate_mouse_move(left, MouseButton::Left, none);
+    assert_eq!(selected(cx).as_deref(), Some("ab"));
+    mouse.simulate_mouse_up(left, MouseButton::Left, none);
+    // Once the button is up, the pointer no longer moves the selection.
+    mouse.simulate_mouse_move(right, None, none);
+    assert_eq!(selected(cx).as_deref(), Some("ab"));
+
+    // A program that tracks the mouse hears of a drag beyond the view, but
+    // not of a pointer that merely passes there.
+    fixture.print("\x1b[?1003h\x1b[?1006h");
+    fixture.wait_for_mode(cx, TermMode::MOUSE_MOTION | TermMode::SGR_MOUSE, true);
+    mouse.simulate_mouse_move(left, None, none);
+    mouse.simulate_mouse_move(right, None, none);
+    mouse.simulate_mouse_down(c, MouseButton::Left, none);
+    mouse.simulate_mouse_move(right, MouseButton::Left, none);
+    mouse.simulate_mouse_up(right, MouseButton::Left, none);
+    mouse.simulate_mouse_move(left, None, none);
+    fixture.keys(cx, "z");
+    fixture.wait_for_typed(cx, format!("\x1b[<0;3;1M\x1b[<32;{columns};1M\x1b[<0;{columns};1mz").as_bytes());
+}
+
+#[gpui::test]
+fn a_selection_drag_held_above_or_below_scrolls_until_it_ends(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    fixture.frame(cx);
+    let rows = fixture.state(cx).rows;
+    let lines: Vec<String> = (0..rows * 3).map(|n| format!("line {n}")).collect();
+    fixture.print(&format!("{}\r\n", lines.join("\r\n")));
+    let history = rows * 2 + 1;
+    wait(cx, "the output", |cx| fixture.state(cx).history == history);
+    let selected = |cx: &mut TestAppContext| fixture.terminal.read_with(cx, |view, _| view.selected_text());
+    let offset = |cx: &mut TestAppContext| fixture.state(cx).offset;
+    let tick = |cx: &mut TestAppContext, times: usize| {
+        for _ in 0..times {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+        }
+    };
+    let (anchor, above, far_above, below) = (
+        fixture.cell(cx, 1.2, 3.5),
+        fixture.cell(cx, 1.2, -0.3),
+        fixture.cell(cx, 1.2, -12.),
+        fixture.cell(cx, 1.2, rows as f32 + 0.3),
+    );
+    let none = Modifiers::none();
+    let mut mouse = fixture.mouse(cx);
+
+    // Just above the top edge the view scrolls a line per tick, and the
+    // selection grows from the pressed cell to the row that came into view.
+    mouse.simulate_mouse_down(anchor, MouseButton::Left, none);
+    mouse.simulate_mouse_move(above, MouseButton::Left, none);
+    assert_eq!(offset(cx), 0);
+    tick(cx, 3);
+    assert_eq!(offset(cx), 3);
+    // The screen began at line `history`. Three lines above it are in view,
+    // and the press was on the fourth row.
+    let expected = format!("{}\nl", &lines[history - 3..history + 3].join("\n")[1..]);
+    assert_eq!(selected(cx).as_deref(), Some(expected.as_str()));
+    // Further away it scrolls faster, but no more than five lines a tick.
+    mouse.simulate_mouse_move(far_above, MouseButton::Left, none);
+    tick(cx, 2);
+    assert_eq!(offset(cx), 13);
+    // Back over the grid the scrolling stops.
+    mouse.simulate_mouse_move(anchor, MouseButton::Left, none);
+    tick(cx, 4);
+    assert_eq!(offset(cx), 13);
+
+    // Below the bottom edge it scrolls back, and stops with the release.
+    mouse.simulate_mouse_move(below, MouseButton::Left, none);
+    tick(cx, 2);
+    assert_eq!(offset(cx), 11);
+    mouse.simulate_mouse_up(below, MouseButton::Left, none);
+    tick(cx, 4);
+    assert_eq!(offset(cx), 11);
+
+    // Losing the focus ends it as well.
+    mouse.simulate_mouse_down(anchor, MouseButton::Left, none);
+    mouse.simulate_mouse_move(above, MouseButton::Left, none);
+    tick(cx, 1);
+    assert_eq!(offset(cx), 12);
+    fixture.focus_elsewhere(cx);
+    tick(cx, 4);
+    assert_eq!(offset(cx), 12);
+    // And the next drag scrolls again.
+    mouse.simulate_mouse_up(above, MouseButton::Left, none);
+    mouse.simulate_mouse_down(anchor, MouseButton::Left, none);
+    mouse.simulate_mouse_move(above, MouseButton::Left, none);
+    tick(cx, 1);
+    assert_eq!(offset(cx), 13);
 }

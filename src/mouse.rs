@@ -294,6 +294,11 @@ impl MouseReports {
         self.last_cell = Some(point);
     }
 
+    /// Whether this view reported the press of a button that is still down.
+    pub fn holds(&self, button: MouseButton) -> bool {
+        self.pressed.contains(&button)
+    }
+
     pub fn release(
         &mut self,
         button: MouseButton,

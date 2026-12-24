@@ -80,6 +80,10 @@ mouse. Holding Shift on the press keeps it for the view and the host: a
 Shift+drag selects text, which Ctrl+Shift+C copies, and none of that drag
 is reported to the program.
 
+A drag that leaves the view goes on at the nearest cell, so a selection
+reaches the first and last column. Holding a selection drag above or below
+the view scrolls through the history, faster the further the pointer is.
+
 Subscribe to [`TerminalLink`](src/link.rs) on the view to handle Ctrl+click.
 The widget reads the visible text across soft wraps. It ignores OSC 8
 hyperlink destinations and rejects tokens containing concealed characters.

@@ -201,5 +201,88 @@
     "expect": [
       "view::window_tests::shift_selects_text_while_the_program_tracks_the_mouse"
     ]
+  },
+  {
+    "name": "drag-stops-at-the-view-edge",
+    "file": "src/view.rs",
+    "old": "                            if phase == DispatchPhase::Bubble && !bounds.contains(&event.position) {",
+    "new": "                            if false && phase == DispatchPhase::Bubble && !bounds.contains(&event.position) {",
+    "expect": [
+      "view::window_tests::a_drag_continues_beyond_the_sides_of_the_view",
+      "view::window_tests::a_selection_drag_held_above_or_below_scrolls_until_it_ends",
+      "view::window_tests::a_drag_that_ends_outside_the_view_releases_the_button_once"
+    ]
+  },
+  {
+    "name": "passing-pointer-is-reported",
+    "file": "src/view.rs",
+    "old": "            && (inside || event.pressed_button.is_some_and(|button| self.mouse_reports.holds(button)))\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::a_drag_continues_beyond_the_sides_of_the_view"
+    ]
+  },
+  {
+    "name": "edge-scroll-never-starts",
+    "file": "src/view.rs",
+    "old": "            } else if self.edge_scroll.is_none() {",
+    "new": "            } else if false && self.edge_scroll.is_none() {",
+    "expect": [
+      "view::window_tests::a_selection_drag_held_above_or_below_scrolls_until_it_ends"
+    ]
+  },
+  {
+    "name": "edge-scroll-ignores-the-distance",
+    "file": "src/view.rs",
+    "old": "        let lines = (1 + (beyond / (g.height * 2.)) as i32).min(5);",
+    "new": "        let lines = 1 + (beyond / (g.height * 1000.)) as i32;",
+    "expect": [
+      "view::window_tests::a_selection_drag_held_above_or_below_scrolls_until_it_ends"
+    ]
+  },
+  {
+    "name": "edge-scroll-has-no-speed-limit",
+    "file": "src/view.rs",
+    "old": "        let lines = (1 + (beyond / (g.height * 2.)) as i32).min(5);",
+    "new": "        let lines = 1 + (beyond / (g.height * 2.)) as i32;",
+    "expect": [
+      "view::window_tests::a_selection_drag_held_above_or_below_scrolls_until_it_ends"
+    ]
+  },
+  {
+    "name": "edge-scroll-goes-the-wrong-way",
+    "file": "src/view.rs",
+    "old": "        if y < top { lines } else { -lines }",
+    "new": "        if y < top { -lines } else { lines }",
+    "expect": [
+      "view::window_tests::a_selection_drag_held_above_or_below_scrolls_until_it_ends"
+    ]
+  },
+  {
+    "name": "edge-scroll-leaves-the-selection-behind",
+    "file": "src/view.rs",
+    "old": "            term.scroll_display(Scroll::Delta(lines));\n            point.line.0 -= term.grid().display_offset() as i32;\n            if let Some(selection) = &mut term.selection {\n                selection.update(point, side);\n            }\n",
+    "new": "            term.scroll_display(Scroll::Delta(lines));\n            let _ = (&mut point, side);\n",
+    "expect": [
+      "view::window_tests::a_selection_drag_held_above_or_below_scrolls_until_it_ends"
+    ]
+  },
+  {
+    "name": "release-leaves-the-view-scrolling",
+    "file": "src/view.rs",
+    "old": "            self.selecting = false;\n            self.edge_scroll = None;\n        }\n        let press = self.link_press.take();",
+    "new": "            self.selecting = false;\n        }\n        let press = self.link_press.take();",
+    "expect": [
+      "view::window_tests::a_selection_drag_held_above_or_below_scrolls_until_it_ends"
+    ]
+  },
+  {
+    "name": "blur-leaves-the-view-scrolling",
+    "file": "src/view.rs",
+    "old": "            self.selecting = false;\n            self.edge_scroll = None;\n            self.link_press = None;\n        }\n        let bytes = focus_change(",
+    "new": "            self.selecting = false;\n            self.link_press = None;\n        }\n        let bytes = focus_change(",
+    "expect": [
+      "view::window_tests::a_selection_drag_held_above_or_below_scrolls_until_it_ends"
+    ]
   }
 ]

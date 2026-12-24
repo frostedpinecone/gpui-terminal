@@ -71,6 +71,9 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+// How often a selection drag held beyond the top or bottom edge scrolls.
+const EDGE_SCROLL_TICK: Duration = Duration::from_millis(50);
+
 #[derive(Clone, Copy)]
 struct Geometry {
     origin: Point<Pixels>,
@@ -456,6 +459,10 @@ pub struct TerminalView {
     geometry: Rc<Cell<Option<Geometry>>>,
     mouse_reports: mouse::MouseReports,
     selecting: bool,
+    /// Where the pointer last was during a selection drag
+    drag_pointer: Point<Pixels>,
+    /// Scrolls while a selection drag is held above or below the grid
+    edge_scroll: Option<Task<()>>,
     link_press: Option<(GridPoint, Side, TerminalLink)>,
     link_matcher: Option<LinkMatcher>,
     scroll_remainder: f32,
@@ -615,6 +622,8 @@ impl TerminalView {
             geometry: Rc::new(Cell::new(None)),
             mouse_reports: mouse::MouseReports::default(),
             selecting: false,
+            drag_pointer: Point::default(),
+            edge_scroll: None,
             link_press: None,
             link_matcher: None,
             scroll_remainder: 0.,
@@ -876,6 +885,7 @@ impl TerminalView {
     fn on_focus_change(&mut self, focused: bool, cx: &mut Context<Self>) {
         if !focused {
             self.selecting = false;
+            self.edge_scroll = None;
             self.link_press = None;
         }
         let bytes = focus_change(focused, self.state.mode(), &mut self.mouse_reports);
@@ -968,6 +978,7 @@ impl TerminalView {
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.button == MouseButton::Left {
             self.selecting = false;
+            self.edge_scroll = None;
         }
         let press = self.link_press.take();
         let Some((point, side)) = self.hit(event.position) else { return };
@@ -989,6 +1000,12 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.pointer_moved(event, true, cx);
+    }
+
+    // Moves over the view come from its element. Moves beyond it come from
+    // the window and only continue a drag that began here, at the nearest cell.
+    fn pointer_moved(&mut self, event: &MouseMoveEvent, inside: bool, cx: &mut Context<Self>) {
         let Some((mut point, side)) = self.hit(event.position) else { return };
         let mode = self.state.mode();
         if let Some((start, edge, _)) = &self.link_press
@@ -1005,14 +1022,65 @@ impl TerminalView {
                     selection.update(point, side);
                 }
             });
+            self.drag_pointer = event.position;
+            if self.edge_scroll_lines() == 0 {
+                // Over the grid a tick would scroll nothing. Dropping the
+                // timer here only saves its wake-ups.
+                self.edge_scroll = None;
+            } else if self.edge_scroll.is_none() {
+                // The timer runs for as long as this handle is kept: until
+                // the pointer is back over the grid, the release or a blur.
+                self.edge_scroll = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(EDGE_SCROLL_TICK).await;
+                        if this.update(cx, |view, cx| view.edge_scroll_tick(cx)).is_err() {
+                            break;
+                        }
+                    }
+                }));
+            }
             cx.notify();
         } else if mode.intersects(TermMode::MOUSE_MODE)
+            && (inside || event.pressed_button.is_some_and(|button| self.mouse_reports.holds(button)))
             && let Some(bytes) = self.mouse_reports.motion(
                 event.pressed_button, point, modifiers(event.modifiers), mode,
             )
         {
             self.send(bytes, cx);
         }
+    }
+
+    // Lines to scroll per tick while a selection drag is held above the grid
+    // (positive) or below it (negative): more the further away, up to five.
+    fn edge_scroll_lines(&self) -> i32 {
+        let Some(g) = self.geometry.get() else { return 0 };
+        let top = g.origin.y;
+        let bottom = top + g.height * self.state.rows() as f32;
+        let y = self.drag_pointer.y;
+        let beyond = if y < top {
+            top - y
+        } else if y >= bottom {
+            y - bottom
+        } else {
+            return 0;
+        };
+        let lines = (1 + (beyond / (g.height * 2.)) as i32).min(5);
+        if y < top { lines } else { -lines }
+    }
+
+    // Scrolls one step and moves the selection's end to the row that came
+    // into view.
+    fn edge_scroll_tick(&mut self, cx: &mut Context<Self>) {
+        let lines = self.edge_scroll_lines();
+        let Some((mut point, side)) = self.hit(self.drag_pointer) else { return };
+        self.state.with_term_mut(|term| {
+            term.scroll_display(Scroll::Delta(lines));
+            point.line.0 -= term.grid().display_offset() as i32;
+            if let Some(selection) = &mut term.selection {
+                selection.update(point, side);
+            }
+        });
+        cx.notify();
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1212,6 +1280,7 @@ impl TerminalView {
         self.state.with_term_mut(Handler::reset_state);
         self.mouse_reports = mouse::MouseReports::default();
         self.selecting = false;
+        self.edge_scroll = None;
         self.link_press = None;
         self.drain_events(cx);
         cx.notify();
@@ -1308,6 +1377,7 @@ impl Render for TerminalView {
         let geometry = self.geometry.clone();
         let resize_callback = self.resize_callback.clone();
         let padding = self.config.padding;
+        let view = cx.weak_entity();
 
         div()
             .size_full()
@@ -1331,6 +1401,13 @@ impl Render for TerminalView {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
+                        // The element only hears of moves over it. A drag
+                        // that leaves the view goes on through the window.
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble && !bounds.contains(&event.position) {
+                                let _ = view.update(cx, |view, cx| view.pointer_moved(event, false, cx));
+                            }
+                        });
                         geometry.set(Some(Geometry {
                             origin: bounds.origin + point(padding.left, padding.top),
                             width: renderer.cell_width,
