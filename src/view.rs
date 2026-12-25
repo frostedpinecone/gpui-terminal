@@ -54,6 +54,7 @@ use crate::input::keystroke_to_bytes;
 use crate::link::{self, LinkMatcher, TerminalLink};
 use crate::render::{TerminalRenderer, font_metrics, valid_padding};
 use crate::mouse;
+use crate::shell::{Shell, ShellMarker};
 use crate::stream::{self, InputError, Output};
 use crate::terminal::{TermDimensions, TerminalState, repair_grid};
 use alacritty_terminal::event::{Event, WindowSize};
@@ -229,10 +230,14 @@ pub enum TerminalScroll {
     Top,
     /// The live screen.
     Bottom,
+    /// Align the preceding OSC 133 prompt with the top of the viewport.
+    PreviousPrompt,
+    /// Align the following prompt with the top, stopping at the live screen.
+    NextPrompt,
 }
 
 impl TerminalScroll {
-    fn apply(self, term: &mut Term<GpuiEventProxy>) {
+    fn apply(self, term: &mut Term<GpuiEventProxy>, shell: &Shell) {
         let scroll = match self {
             TerminalScroll::Lines(lines) => {
                 // Alacritty adds the delta in i32 before clamping. Both
@@ -245,6 +250,16 @@ impl TerminalScroll {
             TerminalScroll::PageDown => Scroll::PageDown,
             TerminalScroll::Top => Scroll::Top,
             TerminalScroll::Bottom => Scroll::Bottom,
+            TerminalScroll::PreviousPrompt | TerminalScroll::NextPrompt => {
+                let top = -(term.grid().display_offset() as i32);
+                let target = if self == TerminalScroll::PreviousPrompt {
+                    shell.rows(term, ShellMarker::Prompt, term.topmost_line().0..top).next_back()
+                } else {
+                    shell.rows(term, ShellMarker::Prompt, top + 1..term.bottommost_line().0 + 1).next()
+                };
+                let Some(row) = target else { return };
+                Scroll::Delta(top - row.min(0))
+            }
         };
         term.scroll_display(scroll);
     }
@@ -937,7 +952,7 @@ impl TerminalView {
                 TerminalEvent::ClipboardStore(ref text) => self.pending.clipboard = Some(text.clone()),
                 TerminalEvent::Exit => self.pending.exit = true,
                 TerminalEvent::Wakeup => continue,
-                TerminalEvent::ClipboardLoad | TerminalEvent::IoError(_) => {}
+                TerminalEvent::ClipboardLoad | TerminalEvent::IoError(_) | TerminalEvent::CurrentDirectory(_) => {}
             }
             cx.emit(event);
         }
@@ -1066,8 +1081,19 @@ impl TerminalView {
         {
             return None;
         }
-        let clicked = self.state.with_term(|term| link::clicked(term, point))?;
-        clicked.resolve(self.link_matcher.as_ref())
+        let (clicked, directory) = self.state.with_term(|term| {
+            let clicked = link::clicked(term, point)?;
+            let directory = self.state.shell.directory_at(&term.grid()[clicked.hit]);
+            Some((clicked, directory))
+        })?;
+        let mut link = clicked.resolve(self.link_matcher.as_ref())?;
+        if let TerminalLink::File { path, .. } = &mut link
+            && path.is_relative()
+            && let Some(directory) = directory
+        {
+            *path = directory.join(&*path);
+        }
+        Some(link)
     }
 
     fn end_selection_drag(&mut self) {
@@ -1179,7 +1205,7 @@ impl TerminalView {
         let extended = self.state.with_term_mut(|term| {
             // Output or a resize can remove the selection between ticks.
             if lines != 0 && term.selection.is_some() {
-                TerminalScroll::Lines(lines).apply(term);
+                TerminalScroll::Lines(lines).apply(term, &self.state.shell);
             }
             point.line.0 -= term.grid().display_offset() as i32;
             let Some(selection) = &mut term.selection else { return false };
@@ -1421,9 +1447,24 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// The last local OSC 7 directory reported since reset. Treat this
+    /// as untrusted output, not as the process's verified working directory.
+    pub fn current_directory(&self) -> Option<&std::path::Path> {
+        self.state.shell.directory()
+    }
+
+    /// Retained OSC 133 rows in screen order. Zero is the top of the live
+    /// screen and negative rows are in history. This scans the retained grid.
+    pub fn marker_rows(&self, marker: ShellMarker) -> Vec<i32> {
+        self.state.with_term(|term| {
+            let range = term.topmost_line().0..term.bottommost_line().0 + 1;
+            self.state.shell.rows(term, marker, range).collect()
+        })
+    }
+
     /// Move the view through its scrollback without telling the program.
     pub fn scroll_display(&mut self, scroll: TerminalScroll, cx: &mut Context<Self>) {
-        self.state.with_term_mut(|term| scroll.apply(term));
+        self.state.with_term_mut(|term| scroll.apply(term, &self.state.shell));
         cx.notify();
     }
 

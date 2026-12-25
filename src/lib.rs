@@ -311,6 +311,7 @@ mod link;
 pub mod mouse;
 mod osc;
 pub mod render;
+mod shell;
 mod stream;
 pub mod terminal;
 pub mod view;
@@ -321,6 +322,7 @@ pub use colors::{ColorPalette, ColorPaletteBuilder};
 pub use event::{GpuiEventProxy, TerminalEvent};
 pub use link::{LinkMatcher, TerminalLink};
 pub use render::TerminalRenderer;
+pub use shell::ShellMarker;
 pub use terminal::TerminalState;
 pub use view::{
     BellCallback, ClipboardStoreCallback, ExitCallback, KeyHandler, ResizeCallback, ScrollState,

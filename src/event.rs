@@ -19,6 +19,7 @@
 //! | `Event::Wakeup` | `Wakeup` | Terminal has new content |
 //! | `Event::Bell` | `Bell` | BEL character received |
 //! | `Event::Title(_)` | `Title(String)` | Title escape sequence (OSC 0/2) |
+//! | Shell report | `CurrentDirectory(PathBuf)` | Local directory (OSC 7) |
 //! | `Event::ClipboardStore(_, _)` | `ClipboardStore(String)` | Copy request (OSC 52) |
 //! | `Event::ClipboardLoad(_, _)` | `ClipboardLoad` | Paste request |
 //! | `Event::Exit` | `Exit` | Terminal exited |
@@ -59,6 +60,10 @@ pub enum TerminalEvent {
 
     /// The terminal title has changed. Use the host's default title for an empty string.
     Title(String),
+
+    /// A local directory reported by OSC 7. Like all PTY output, this is
+    /// untrusted. Check it against the host's allowed roots before use.
+    CurrentDirectory(std::path::PathBuf),
 
     /// The terminal wants to store data to the clipboard.
     ClipboardStore(String),
@@ -117,7 +122,7 @@ impl GpuiEventProxy {
     ///
     /// If the channel is disconnected, this method will silently drop the event.
     /// This can happen if the GPUI application has been shut down.
-    fn send(&self, event: TerminalEvent) {
+    pub(crate) fn send(&self, event: TerminalEvent) {
         // Ignore send errors - they just mean the receiver has been dropped
         let _ = self.tx.send(event);
     }

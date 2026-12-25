@@ -15,6 +15,9 @@ anyhow = "1"
 portable-pty = "0.9"
 parking_lot = "0.12"
 flume = "0.12"
+gethostname = "1"
+percent-encoding = "2"
+unicode-width = "0.2"
 url = "2"
 
 [dependencies.arboard]

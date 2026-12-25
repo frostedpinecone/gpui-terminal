@@ -47,6 +47,7 @@
 use crate::ansi::TerminalHandler;
 use crate::event::GpuiEventProxy;
 use crate::osc::OscFilter;
+use crate::shell::Shell;
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::Column;
 use alacritty_terminal::term::cell::Flags;
@@ -169,6 +170,7 @@ pub struct TerminalState {
     /// VTE parser for converting byte streams into terminal actions.
     parser: Processor,
     osc: OscFilter,
+    pub(crate) shell: Shell,
     event_proxy: GpuiEventProxy,
 }
 
@@ -225,6 +227,7 @@ impl TerminalState {
             term: Arc::new(Mutex::new(term)),
             parser,
             osc: OscFilter::new(1024 * 1024),
+            shell: Shell::default(),
             event_proxy,
         }
     }
@@ -258,7 +261,7 @@ impl TerminalState {
         // A busy reader can keep winning the race against the idle timer.
         self.expire_sync(Instant::now());
         let mut term = self.term.lock();
-        let mut handler = TerminalHandler { term: &mut term, events: &self.event_proxy };
+        let mut handler = TerminalHandler { term: &mut term, events: &self.event_proxy, shell: &mut self.shell };
         self.osc.feed(bytes, |chunk| self.parser.advance(&mut handler, chunk));
         repair_grid(&mut term);
         self.remember(&term);
@@ -282,7 +285,7 @@ impl TerminalState {
             return;
         }
         let mut term = self.term.lock();
-        let mut handler = TerminalHandler { term: &mut term, events: &self.event_proxy };
+        let mut handler = TerminalHandler { term: &mut term, events: &self.event_proxy, shell: &mut self.shell };
         self.parser.stop_sync(&mut handler);
         repair_grid(&mut term);
         self.remember(&term);
@@ -294,6 +297,7 @@ impl TerminalState {
     pub(crate) fn reset(&mut self) {
         self.parser = Processor::new();
         self.osc.reset();
+        self.shell = Shell::default();
         self.with_term_mut(|term| {
             term.reset_state();
             // Alacritty 0.25 keeps palette overrides and clears its title

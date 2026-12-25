@@ -5,6 +5,7 @@
 //! By then another command in the same read (or another pair in the
 //! same OSC 4) can change the answer.
 use crate::event::GpuiEventProxy;
+use crate::shell::Shell;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::index::Line;
 use alacritty_terminal::term::Term;
@@ -14,6 +15,7 @@ use std::sync::Arc;
 pub(crate) struct TerminalHandler<'a> {
     pub term: &'a mut Term<GpuiEventProxy>,
     pub events: &'a GpuiEventProxy,
+    pub shell: &'a mut Shell,
 }
 
 // VTE gives every Handler method a no-op default. Forward all other actions
@@ -30,6 +32,28 @@ macro_rules! forward {
 }
 
 impl ansi::Handler for TerminalHandler<'_> {
+    fn input(&mut self, c: char) {
+        self.shell.input(self.term, c);
+    }
+
+    fn reset_state(&mut self) {
+        *self.shell = Shell::default();
+        ansi::Handler::reset_state(self.term);
+    }
+
+    fn set_hyperlink(&mut self, mut link: Option<ansi::Hyperlink>) {
+        if let Some(record) = &mut link
+            && record.id.as_deref() == Some(crate::osc::SHELL_ID)
+        {
+            if !record.uri.starts_with('8') {
+                self.shell.report(&record.uri, self.term, self.events);
+                return;
+            }
+            record.uri.remove(0);
+        }
+        ansi::Handler::set_hyperlink(self.term, link);
+    }
+
     fn clear_screen(&mut self, mode: ansi::ClearMode) {
         // Alacritty 0.25.1 skips the first row for CSI 1 J on row two.
         // Use its background reset and leave the cursor row and selection
@@ -62,7 +86,7 @@ impl ansi::Handler for TerminalHandler<'_> {
 
     forward!(() =>
         backspace, carriage_return, linefeed, bell, substitute, newline, set_horizontal_tabstop,
-        save_cursor_position, restore_cursor_position, reset_state, reverse_index,
+        save_cursor_position, restore_cursor_position, reverse_index,
         set_keypad_application_mode, unset_keypad_application_mode, decaln, push_title, pop_title,
         text_area_size_chars, report_keyboard_mode, report_modify_other_keys,
     );
@@ -72,7 +96,6 @@ impl ansi::Handler for TerminalHandler<'_> {
         erase_chars, delete_chars, reset_color,
     );
     forward!((n: u16) => put_tab, move_backward_tabs, move_forward_tabs, set_tabs, pop_keyboard_modes);
-    forward!((c: char) => input);
     forward!((line: i32) => goto_line);
     forward!((line: i32, col: usize) => goto);
     forward!((title: Option<String>) => set_title);
@@ -90,7 +113,6 @@ impl ansi::Handler for TerminalHandler<'_> {
     forward!((index: usize, color: ansi::Rgb) => set_color);
     forward!((target: u8, data: &[u8]) => clipboard_store);
     forward!((target: u8, terminator: &str) => clipboard_load);
-    forward!((link: Option<ansi::Hyperlink>) => set_hyperlink);
     forward!((icon: ansi::cursor_icon::CursorIcon) => set_mouse_cursor_icon);
     forward!((mode: ansi::KeyboardModes) => push_keyboard_mode);
     forward!((mode: ansi::KeyboardModes, apply: ansi::KeyboardModesApplyBehavior) => set_keyboard_mode);

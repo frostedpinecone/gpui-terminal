@@ -204,10 +204,19 @@
   {
     "name": "blank-past-the-text-is-clickable",
     "file": "src/link.rs",
-    "old": "    (offset < text.len()).then_some(Clicked { text, offset, cut_start, cut_end })",
-    "new": "    Some(Clicked { text, offset, cut_start, cut_end })",
+    "old": "    (offset < text.len()).then_some(Clicked {",
+    "new": "    Some(Clicked {",
     "expect": [
       "grid_fuzz::random_sessions_survive_every_view_read"
+    ]
+  },
+  {
+    "name": "history-uses-latest-directory",
+    "file": "src/view.rs",
+    "old": "*path = directory.join(&*path);",
+    "new": "*path = self.current_directory().unwrap_or(directory).join(&*path);",
+    "expect": [
+      "view::window_tests::shell_reports_keep_prompts_and_diagnostics_in_history"
     ]
   }
 ]

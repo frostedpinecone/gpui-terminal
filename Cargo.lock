@@ -2084,11 +2084,14 @@ dependencies = [
  "arboard",
  "filedescriptor",
  "flume",
+ "gethostname",
  "gpui",
  "gpui_platform",
  "gpui_renderer_wgpu",
  "parking_lot",
+ "percent-encoding",
  "portable-pty",
+ "unicode-width",
  "url",
 ]
 

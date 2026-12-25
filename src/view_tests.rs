@@ -1290,6 +1290,60 @@ fn reset_clears_fractional_wheel_motion(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn shell_reports_keep_prompts_and_diagnostics_in_history(cx: &mut TestAppContext) {
+    use crate::{ShellMarker, TerminalLink};
+    use std::path::Path;
+
+    let fixture = open(cx);
+    fixture.frame(cx);
+    let rows = fixture.state(cx).rows;
+    let mut events = cx.events::<TerminalEvent, _>(&fixture.terminal);
+    let mut links = cx.events::<TerminalLink, _>(&fixture.terminal);
+    fixture.print("main.rs:2\r\n\x1b]7;file:///one\x07\x1b]133;A\x07main.rs:2\r\n");
+    fixture.print("output\r\n\x1b]7;file:///two\x1b\\\x1b]133;A\x07main.rs:2\r\n");
+    fixture.print(&"more\r\n".repeat(rows));
+    fixture.print("\x1b]133;A\x07last\x07");
+    let mut directories = Vec::new();
+    wait(cx, "final prompt", |_| match events.try_recv() {
+        Ok(TerminalEvent::CurrentDirectory(path)) => {
+            directories.push(path);
+            false
+        }
+        Ok(TerminalEvent::Bell) => true,
+        _ => false,
+    });
+    assert_eq!(directories, [Path::new("/one"), Path::new("/two")]);
+    fixture.terminal.update(cx, |view, cx| {
+        assert_eq!(view.current_directory(), Some(Path::new("/two")));
+        assert_eq!(view.marker_rows(ShellMarker::Prompt), [-4, -2, rows as i32 - 1]);
+        for (step, offset) in [
+            (TerminalScroll::PreviousPrompt, 2),
+            (TerminalScroll::PreviousPrompt, 4),
+            (TerminalScroll::PreviousPrompt, 4),
+            (TerminalScroll::NextPrompt, 2),
+            (TerminalScroll::NextPrompt, 0),
+            (TerminalScroll::Top, 5),
+        ] {
+            view.scroll_display(step, cx);
+            assert_eq!(view.scroll_state().offset, offset);
+        }
+    });
+    fixture.frame(cx);
+    for (row, path) in [(0., "main.rs"), (1., "/one/main.rs"), (3., "/two/main.rs")] {
+        let position = fixture.cell(cx, 1.5, row + 0.5);
+        fixture.mouse(cx).simulate_click(position, Modifiers::control());
+        assert_eq!(links.try_recv().unwrap(), TerminalLink::File {
+            path: path.into(), line: Some(2), column: None,
+        });
+    }
+    fixture.terminal.update(cx, |view, cx| {
+        view.reset(cx);
+        assert_eq!(view.current_directory(), None);
+        assert!(view.marker_rows(ShellMarker::Prompt).is_empty());
+    });
+}
+
+#[gpui::test]
 fn the_host_can_scroll_through_the_history(cx: &mut TestAppContext) {
     let fixture = open(cx);
     fixture.frame(cx);

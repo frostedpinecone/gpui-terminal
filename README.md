@@ -28,6 +28,7 @@ Terminal panel.
 - Mouse selection, scrollback and application mouse reporting, with Shift to
   select while a program tracks the mouse
 - Ctrl+click events for visible project paths, compiler locations and HTTP(S) links
+- Shell directory reports (OSC 7) and prompt navigation (OSC 133)
 - Optional minimum contrast for program colours, and host selection colours
 - Ctrl+Shift+C to copy and Ctrl+Shift+V to paste, including bracketed paste
 - Optional clipboard write callbacks for OSC 52
@@ -99,6 +100,15 @@ position. Positive `TerminalScroll::Lines` values move toward older
 output and negative values return toward the live screen. Even the
 largest steps stop at the ends of the available history.
 
+For shells that emit OSC 133, pass `TerminalScroll::PreviousPrompt` or
+`TerminalScroll::NextPrompt` to `scroll_display`. The view aligns the
+nearest prompt before or after the top row with the top of the viewport,
+stopping at the live screen. The host chooses the key bindings.
+`marker_rows` lists retained rows for each [`ShellMarker`](src/shell.rs).
+A marks a prompt, B starts the command, C starts its output and D ends
+the command. Row zero is the first row of the live screen. Negative rows
+are in history. The alternate screen has no prompt navigation.
+
 On the primary screen, `clear` drops history and moves the cursor's line
 and the rows below it to the top. It preserves the cursor column, any
 pending wrap at the right edge and the program's scroll margins.
@@ -132,8 +142,18 @@ hyperlink destinations. The built-in matcher rejects tokens containing
 concealed characters. A custom matcher receives spaces in their place.
 Programs that request mouse reporting keep their own Ctrl+click behavior.
 
-The host decides which destinations to open. Resolve file paths against a
-known directory and check that they stay in the project. Locations such as
+When a shell reports its directory with OSC 7, the view emits
+`TerminalEvent::CurrentDirectory` and exposes the latest report through
+`current_directory()` until reset. It accepts absolute UTF-8 `file://`
+paths with an empty host, `localhost` or the machine's hostname. For
+example, `file:///work/my%20project` reports `/work/my project`.
+Malformed or remote reports leave the previous directory unchanged.
+
+The view joins a relative file link to the directory reported when the
+clicked text was printed, even in scrollback. Without a report, the link
+stays relative for the host to resolve. Any program can print a directory
+report. Check every file against the project's allowed roots before
+opening it. Locations such as
 `src/main.rs:12:3` use one-based lines and columns. The widget also reads
 `src/app.ts(12,5)` and Python's `File "x.py", line 12`.
 
@@ -201,7 +221,9 @@ colours instead.
 The output queue holds 32 chunks of up to 4 KiB each. The parser accepts
 up to 1 MiB per OSC command between the introducer and terminator,
 including the selector, separators and encoded clipboard data. Longer
-commands are discarded in full. An unfinished command still consumes
+commands are discarded in full. OSC 7 and 133 reports have a smaller
+16 KiB limit and decoded directories can be up to 4096 bytes.
+An unfinished command still consumes
 subsequent text until its terminator arrives.
 
 Input allows 256 waiting messages. The 1 MiB byte limit includes the

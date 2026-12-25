@@ -13,6 +13,8 @@ pub enum TerminalLink {
     /// An HTTP or HTTPS address from the displayed text.
     Url(url::Url),
     /// A file name with optional one-based diagnostic coordinates.
+    /// The view joins relative paths to the OSC 7 directory reported for
+    /// the clicked text, if available. Validate the resulting path before use.
     File {
         path: PathBuf,
         line: Option<u32>,
@@ -44,6 +46,8 @@ const CONCEALED: char = '\0';
 
 /// The displayed line around a clicked cell.
 pub(crate) struct Clicked {
+    // The actual text cell, including the scroll offset and wide glyphs.
+    pub hit: Point,
     // A concealed character is CONCEALED, or a space where it would have
     // ended a token anyway.
     text: String,
@@ -107,7 +111,7 @@ pub(crate) fn clicked(term: &Term<GpuiEventProxy>, mut hit: Point) -> Option<Cli
     }
     let offset = offset?;
     text.truncate(text.trim_end().len());
-    (offset < text.len()).then_some(Clicked { text, offset, cut_start, cut_end })
+    (offset < text.len()).then_some(Clicked { hit, text, offset, cut_start, cut_end })
 }
 
 impl Clicked {
