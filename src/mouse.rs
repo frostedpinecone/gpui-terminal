@@ -299,6 +299,10 @@ impl MouseReports {
         self.pressed.contains(&button)
     }
 
+    pub fn held_count(&self) -> usize {
+        self.pressed.len()
+    }
+
     pub fn release(
         &mut self,
         button: MouseButton,

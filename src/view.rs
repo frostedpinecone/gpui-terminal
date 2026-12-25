@@ -452,6 +452,8 @@ pub type ExitCallback = Box<dyn Fn(&mut Window, &mut Context<TerminalView>)>;
 /// The view leaves right and middle clicks to the host unless the program
 /// tracks the mouse. Holding Shift keeps the mouse for the view and the host
 /// even then, so a Shift+drag selects text in a full-screen program.
+/// Each accepted mouse press reserves queue space for its release. On blur,
+/// the view queues those releases before the optional focus-out report.
 ///
 /// # Thread Safety
 ///
@@ -607,10 +609,12 @@ impl TerminalView {
                             }
                             Output::ReadError(error) => cx.emit(TerminalEvent::IoError(error)),
                             Output::WriteError(error) => {
+                                view.mouse_reports = mouse::MouseReports::default();
                                 write_error_reported = true;
                                 cx.emit(TerminalEvent::IoError(error));
                             }
                             Output::Closed => {
+                                view.mouse_reports = mouse::MouseReports::default();
                                 view.state.finish_sync();
                                 view.drain_events(cx);
                                 // The writer may still be blocked or its error queued
@@ -840,9 +844,15 @@ impl TerminalView {
         self
     }
 
-    fn send(&self, bytes: Vec<u8>, cx: &mut Context<Self>) -> bool {
-        let Some(input) = &self.input else { return false };
-        if let Err(error) = input.send(bytes) {
+    fn send(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) -> bool {
+        // Mouse-up and blur remove buttons before sending, so their
+        // reports can use the space reserved when the press was queued.
+        self.send_reserving_releases(bytes, self.mouse_reports.held_count(), cx)
+    }
+
+    fn send_reserving_releases(&mut self, bytes: Vec<u8>, held: usize, cx: &mut Context<Self>) -> bool {
+        let Some(input) = &mut self.input else { return false };
+        if let Err(error) = input.send(bytes, held) {
             cx.emit(TerminalEvent::IoError(error.into()));
             return false;
         }
@@ -963,9 +973,12 @@ impl TerminalView {
         // Shift keeps the mouse for the view while a program tracks it, as
         // xterm does, so text in a full-screen program can be selected.
         if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
-            if let Some(bytes) = mouse::mouse_button_report(
-                event.button, true, point, modifiers(event.modifiers), mode,
-            ) && self.send(bytes, cx) {
+            if !self.mouse_reports.holds(event.button)
+                && let Some(bytes) = mouse::mouse_button_report(
+                    event.button, true, point, modifiers(event.modifiers), mode,
+                )
+                && self.send_reserving_releases(bytes, self.mouse_reports.held_count() + 1, cx)
+            {
                 self.mouse_reports.pressed(event.button, point);
             }
         } else if event.button == MouseButton::Left {

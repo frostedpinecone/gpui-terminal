@@ -48,6 +48,17 @@ impl Read for Printed {
 struct Typed {
     bytes: Arc<Mutex<Vec<u8>>>,
     broken: Arc<AtomicBool>,
+    flush_gate: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
+}
+
+impl Typed {
+    // Install before sending input. Once the first bytes are visible the
+    // writer owns that message but cannot finish it or take the next one.
+    fn pause_flush(&self) -> mpsc::Sender<()> {
+        let (release, gate) = mpsc::channel();
+        *self.flush_gate.lock().unwrap() = Some(gate);
+        release
+    }
 }
 
 impl Write for Typed {
@@ -60,6 +71,9 @@ impl Write for Typed {
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        if let Some(gate) = self.flush_gate.lock().unwrap().take() {
+            gate.recv_timeout(Duration::from_secs(5)).map_err(io::Error::other)?;
+        }
         Ok(())
     }
 }
@@ -187,6 +201,12 @@ impl Fixture {
             );
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    fn wait_for_flush(&self, cx: &mut TestAppContext) {
+        wait(cx, "input to flush", |cx| {
+            self.terminal.read_with(cx, |view, _| !view.input.as_ref().unwrap().has_pending())
+        });
     }
 
     fn wait_for_mode(&self, cx: &mut TestAppContext, flag: TermMode, on: bool) {
@@ -611,6 +631,209 @@ fn a_failed_write_is_reported_and_later_keys_are_refused(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn byte_limit_keeps_mouse_releases(cx: &mut TestAppContext) {
+    check_mouse_queue(cx, QueueLimit::Bytes);
+}
+
+#[gpui::test]
+fn message_limit_keeps_mouse_releases(cx: &mut TestAppContext) {
+    check_mouse_queue(cx, QueueLimit::Messages);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum QueueLimit {
+    Bytes,
+    Messages,
+}
+
+fn check_mouse_queue(cx: &mut TestAppContext, limit: QueueLimit) {
+    use MouseButton::{Left, Middle, Right};
+
+    for (sgr, blur) in [(true, false), (true, true), (false, false), (false, true)] {
+        let fixture = open(cx);
+        fixture.focus_terminal(cx);
+        fixture.print(if sgr {
+            "\x1b[?1002h\x1b[?1006h\x1b[?1004h"
+        } else {
+            "\x1b[?1002h\x1b[?1004h"
+        });
+        fixture.wait_for_mode(cx, TermMode::FOCUS_IN_OUT, true);
+        let press = fixture.cell(cx, 2.5, 1.5);
+        let outside = point(px(1.), px(1.));
+        let none = Modifiers::none();
+        let mut mouse = fixture.mouse(cx);
+        let gate = fixture.typed.pause_flush();
+        mouse.simulate_mouse_down(press, Left, none);
+        let left = if sgr { "\x1b[<0;3;2M" } else { "\x1b[M #\"" };
+        let middle = if sgr { "\x1b[<1;3;2M" } else { "\x1b[M!#\"" };
+        fixture.wait_for_typed(cx, left.as_bytes());
+        let mut prefix = left.to_string();
+        if blur {
+            mouse.simulate_mouse_down(press, Middle, none);
+            prefix.push_str(middle);
+        }
+
+        // Fill with single bytes to hit the exact boundary, starting with
+        // a large message for the byte case. The first press is in flush.
+        let filled = fixture.terminal.update(cx, |view, cx| {
+            let mut n = 0;
+            if matches!(limit, QueueLimit::Bytes) {
+                n = 1024 * 1024 - 128;
+                assert!(view.write_bytes(vec![b'x'; n], cx));
+            }
+            for _ in 0..=256 {
+                if !view.write_bytes("x", cx) {
+                    return n;
+                }
+                n += 1;
+            }
+            panic!("input never hit the {limit:?} limit");
+        });
+        let error = match limit {
+            QueueLimit::Bytes => "error: Terminal input exceeds the 1 MiB queue limit",
+            QueueLimit::Messages => "error: Terminal input queue is full",
+        };
+        assert_eq!(*fixture.events.borrow(), [error]);
+        mouse.simulate_mouse_down(press, Right, none);
+        assert_eq!(*fixture.events.borrow(), [error, error], "right press must be refused");
+        if blur {
+            fixture.focus_elsewhere(cx);
+        } else {
+            mouse.simulate_mouse_up(outside, Left, none);
+        }
+        gate.send(()).unwrap();
+        fixture.wait_for_flush(cx);
+
+        // Late releases (including the refused press) must be silent even
+        // with room again. A new press and a key delimit the previous drag.
+        for button in [Left, Middle, Right] {
+            mouse.simulate_mouse_up(outside, button, none);
+        }
+        if blur {
+            fixture.focus_terminal(cx);
+        }
+        mouse.simulate_mouse_down(press, Left, none);
+        mouse.simulate_mouse_up(press, Left, none);
+        fixture.keys(cx, "z");
+        fixture.wait_for_flush(cx);
+
+        let released = if sgr { "\x1b[<0;3;2m" } else { "\x1b[M##\"" };
+        let end = match (sgr, blur) {
+            (true, false) => "\x1b[<0;1;1m",
+            (true, true) => "\x1b[<0;3;2m\x1b[<1;3;2m\x1b[O\x1b[I",
+            (false, false) => "\x1b[M#!!",
+            (false, true) => "\x1b[M##\"\x1b[M##\"\x1b[O\x1b[I",
+        };
+        let bytes = fixture.typed();
+        let (start, rest) = bytes.split_at(prefix.len());
+        assert_eq!(start, prefix.as_bytes());
+        assert!(rest.len() >= filled && rest[..filled].iter().all(|&b| b == b'x'));
+        let expected = format!("{end}{left}{released}z");
+        assert_eq!(&rest[filled..], expected.as_bytes(), "{limit:?} sgr={sgr} blur={blur}");
+        assert_eq!(*fixture.events.borrow(), [error, error]);
+
+        // The first press consumes bytes until flushed, but the writer
+        // has already removed it from the waiting message count.
+        let held = if blur { 2 } else { 1 };
+        match limit {
+            QueueLimit::Bytes => assert_eq!(filled + prefix.len() + 21 * held, 1024 * 1024),
+            QueueLimit::Messages => assert_eq!(filled + (held - 1) + held, 256),
+        }
+    }
+}
+
+#[gpui::test]
+fn a_press_must_fit_together_with_its_release(cx: &mut TestAppContext) {
+    for limit in [QueueLimit::Bytes, QueueLimit::Messages] {
+        let fixture = open(cx);
+        fixture.focus_terminal(cx);
+        fixture.print("\x1b[?1002h\x1b[?1006h");
+        fixture.wait_for_mode(cx, TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE, true);
+        let gate = fixture.typed.pause_flush();
+        fixture.keys(cx, "a");
+        fixture.wait_for_typed(cx, b"a");
+        // Leave just enough space for the press itself.
+        let count = fixture.terminal.update(cx, |view, cx| match limit {
+            QueueLimit::Bytes => {
+                let n = 1024 * 1024 - 1 - b"\x1b[<0;3;2M".len();
+                assert!(view.write_bytes(vec![b'x'; n], cx));
+                n
+            }
+            QueueLimit::Messages => {
+                for _ in 0..255 {
+                    assert!(view.write_bytes("x", cx));
+                }
+                255
+            }
+        });
+        let press = fixture.cell(cx, 2.5, 1.5);
+        let mut mouse = fixture.mouse(cx);
+        mouse.simulate_mouse_down(press, MouseButton::Left, Modifiers::none());
+        gate.send(()).unwrap();
+        fixture.wait_for_flush(cx);
+        mouse.simulate_mouse_up(press, MouseButton::Left, Modifiers::none());
+        fixture.keys(cx, "z");
+        fixture.wait_for_flush(cx);
+        let bytes = fixture.typed();
+        assert_eq!(bytes[0], b'a');
+        assert!(bytes[1..=count].iter().all(|&b| b == b'x'));
+        assert_eq!(&bytes[count + 1..], b"z", "{limit:?} admitted an unpaired press");
+        assert_eq!(fixture.events.borrow().len(), 1);
+    }
+}
+
+#[gpui::test]
+fn reset_or_disconnection_forgets_held_buttons(cx: &mut TestAppContext) {
+    #[derive(Debug)]
+    enum End { WriterFailure, Eof, Reset }
+
+    for end in [End::WriterFailure, End::Eof, End::Reset] {
+        let mut fixture = open(cx);
+        fixture.focus_terminal(cx);
+        fixture.print("\x1b[?1002h\x1b[?1006h");
+        fixture.wait_for_mode(cx, TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE, true);
+        let press = fixture.cell(cx, 2.5, 1.5);
+        let mut mouse = fixture.mouse(cx);
+        mouse.simulate_mouse_down(press, MouseButton::Left, Modifiers::none());
+        fixture.wait_for_typed(cx, b"\x1b[<0;3;2M");
+        fixture.wait_for_flush(cx);
+        let held = |cx: &TestAppContext| {
+            fixture.terminal.read_with(cx, |view, _| view.mouse_reports.holds(MouseButton::Left))
+        };
+        assert!(held(cx));
+        match end {
+            End::WriterFailure => {
+                fixture.typed.broken.store(true, Ordering::Relaxed);
+                fixture.keys(cx, "x");
+                wait(cx, "writer failure", |_| !fixture.events.borrow().is_empty());
+                assert_eq!(*fixture.events.borrow(), ["error: Terminal write: pipe closed"]);
+            }
+            End::Eof => {
+                fixture.print = None;
+                wait(cx, "output closure", |_| !fixture.events.borrow().is_empty());
+                assert_eq!(*fixture.events.borrow(), ["exit"]);
+            }
+            End::Reset => {
+                fixture.terminal.update(cx, |view, cx| view.reset(cx));
+                fixture.print("\x1b[?1002h\x1b[?1006h");
+                fixture.wait_for_mode(cx, TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE, true);
+            }
+        }
+        assert!(!held(cx), "stale drag after {end:?}");
+        mouse.simulate_mouse_up(press, MouseButton::Left, Modifiers::none());
+        if matches!(end, End::Reset) {
+            assert!(fixture.terminal.update(cx, |view, cx| view.write_bytes(vec![b'z'; 1024 * 1024], cx)));
+            fixture.wait_for_flush(cx);
+            assert_eq!(fixture.typed().len(), b"\x1b[<0;3;2M".len() + 1024 * 1024);
+            assert!(fixture.events.borrow().is_empty());
+        } else {
+            cx.run_until_parked();
+            assert_eq!(fixture.events.borrow().len(), 1);
+        }
+    }
+}
+
+#[gpui::test]
 fn a_drag_that_ends_outside_the_view_releases_the_button_once(cx: &mut TestAppContext) {
     let fixture = open(cx);
     fixture.print("\x1b[?1002h\x1b[?1006h");
@@ -788,9 +1011,7 @@ fn written_and_pasted_text_goes_through_the_input_queue(cx: &mut TestAppContext)
     assert_eq!(*fixture.events.borrow(), ["error: Terminal input exceeds the 1 MiB queue limit"]);
 
     // Seeing the bytes in write() alone does not confirm flush().
-    wait(cx, "input to flush", |cx| {
-        fixture.terminal.read_with(cx, |view, _| !view.input.as_ref().unwrap().has_pending())
-    });
+    fixture.wait_for_flush(cx);
     fixture.print = None;
     wait(cx, "the exit event", |_| fixture.events.borrow().iter().any(|e| e == "exit"));
     // After the output ended, nothing is queued and nothing more is reported.

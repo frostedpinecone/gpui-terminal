@@ -139,6 +139,46 @@
     ]
   },
   {
+    "name": "mouse-release-bytes-not-reserved",
+    "file": "src/stream.rs",
+    "old": "        if self.pending.load(Relaxed) + size + held * RELEASE_BYTES > MAX_INPUT {",
+    "new": "        if self.pending.load(Relaxed) + size > MAX_INPUT {",
+    "expect": [
+      "view::window_tests::byte_limit_keeps_mouse_releases",
+      "view::window_tests::a_press_must_fit_together_with_its_release"
+    ]
+  },
+  {
+    "name": "mouse-release-slots-not-reserved",
+    "file": "src/stream.rs",
+    "old": "        if held != 0 && self.sender.len() + held >= MAX_MESSAGES {",
+    "new": "        if false && held != 0 && self.sender.len() + held >= MAX_MESSAGES {",
+    "expect": [
+      "view::window_tests::message_limit_keeps_mouse_releases",
+      "view::window_tests::a_press_must_fit_together_with_its_release"
+    ]
+  },
+  {
+    "name": "press-only-reserves-earlier-releases",
+    "file": "src/view.rs",
+    "old": "                && self.send_reserving_releases(bytes, self.mouse_reports.held_count() + 1, cx)",
+    "new": "                && self.send(bytes, cx)",
+    "expect": [
+      "view::window_tests::a_press_must_fit_together_with_its_release"
+    ]
+  },
+  {
+    "name": "focus-out-before-mouse-releases",
+    "file": "src/view.rs",
+    "old": "        bytes.extend_from_slice(if focused { b\"\\x1b[I\" } else { b\"\\x1b[O\" });",
+    "new": "        bytes.splice(..0, *if focused { b\"\\x1b[I\" } else { b\"\\x1b[O\" });",
+    "expect": [
+      "view::window_tests::byte_limit_keeps_mouse_releases",
+      "view::window_tests::message_limit_keeps_mouse_releases",
+      "view::window_tests::losing_the_focus_ends_a_drag_before_the_focus_report"
+    ]
+  },
+  {
     "name": "release-outside-the-view-ignored",
     "file": "src/view.rs",
     "old": "            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))\n",

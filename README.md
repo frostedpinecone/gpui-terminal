@@ -109,6 +109,8 @@ is reported to the program.
 A drag that leaves the view goes on at the nearest cell, so a selection
 reaches the first and last column. Holding a selection drag above or below
 the view scrolls through the history, faster the further the pointer is.
+When the program tracks the mouse, losing focus releases its held buttons
+before the optional focus-out report.
 
 Subscribe to [`TerminalLink`](src/link.rs) on the view to handle Ctrl+click.
 The widget reads the visible text across soft wraps. It ignores OSC 8
@@ -185,9 +187,14 @@ including the selector, separators and encoded clipboard data. Longer
 commands are discarded in full. An unfinished command still consumes
 subsequent text until its terminator arrives.
 
-Input allows 256 waiting messages and 1 MiB total, including the message
-being written until it is flushed. `write_bytes` and `paste_text` return
-`true` when queued. A full queue or a failed writer returns `false` and
+Input allows 256 waiting messages. The 1 MiB byte limit includes the
+message being written until it is flushed. Each mouse press accepted
+for the program reserves one slot and 21 bytes for its release and
+possible focus-out. If both cannot fit, the view refuses the press.
+Reset and disconnection clear the reservations.
+
+`write_bytes` and `paste_text` return `true` when queued.
+A full queue or a failed writer returns `false` and
 emits `TerminalEvent::IoError`. Calls after `Exit` return `false` silently.
 Even refused input clears the selection and scrolls to the bottom.
 

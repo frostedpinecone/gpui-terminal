@@ -16,6 +16,10 @@ pub(crate) enum Output {
 const RETRY: Duration = Duration::from_millis(8);
 const CHUNK: usize = 4096;
 const MAX_INPUT: usize = 1024 * 1024;
+const MAX_MESSAGES: usize = 256;
+// One slot per held button covers a modified SGR release at the largest
+// PTY coordinates and a focus-out. Legacy and UTF-8 reports are shorter.
+const RELEASE_BYTES: usize = b"\x1b[<30;65535;65535m\x1b[O".len();
 
 pub(crate) struct Input {
     sender: flume::Sender<Vec<u8>>,
@@ -28,12 +32,18 @@ impl Input {
         self.pending.load(Relaxed) != 0
     }
 
-    pub fn send(&self, bytes: Vec<u8>) -> Result<(), &'static str> {
+    /// Leave room for the buttons still held after this message. Only
+    /// actual input counts as pending at EOF. This is the sole sender, so
+    /// the worker can only free space between the checks and try_send.
+    pub fn send(&mut self, bytes: Vec<u8>, held: usize) -> Result<(), &'static str> {
         let size = bytes.len();
-        if self.pending.fetch_add(size, Relaxed) + size > MAX_INPUT {
-            self.pending.fetch_sub(size, Relaxed);
+        if self.pending.load(Relaxed) + size + held * RELEASE_BYTES > MAX_INPUT {
             return Err("Terminal input exceeds the 1 MiB queue limit");
         }
+        if held != 0 && self.sender.len() + held >= MAX_MESSAGES {
+            return Err("Terminal input queue is full");
+        }
+        self.pending.fetch_add(size, Relaxed);
         self.sender.try_send(bytes).map_err(|error| {
             self.pending.fetch_sub(size, Relaxed);
             match error {
@@ -49,7 +59,7 @@ pub(crate) fn start(
     mut reader: impl Read + Send + 'static,
 ) -> (Input, flume::Receiver<Output>) {
     let (output, receiver) = flume::bounded(32);
-    let (sender, input) = flume::bounded::<Vec<u8>>(256);
+    let (sender, input) = flume::bounded::<Vec<u8>>(MAX_MESSAGES);
     let pending = Arc::new(AtomicUsize::new(0));
     let queued = pending.clone();
     let errors = output.clone();
@@ -176,30 +186,29 @@ mod tests {
         let (writer_done_tx, writer_done_rx) = flume::bounded(1);
         let (reader_done_tx, reader_done_rx) = flume::bounded(1);
         let written = Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let (input, output) = start(
+        let (mut input, output) = start(
             GatedWriter { gate, written: written.clone(), _dropped: DropSignal(writer_done_tx) },
             BlockedReader { _dropped: DropSignal(reader_done_tx) },
         );
 
-        // Oversized message is rejected and pending bytes roll back so a valid
-        // 1 MiB message still fits.
+        // An oversized message must not count as pending input.
         assert_eq!(
-            input.send(vec![b'x'; MAX_INPUT + 1]),
+            input.send(vec![b'x'; MAX_INPUT + 1], 0),
             Err("Terminal input exceeds the 1 MiB queue limit"),
         );
         assert_eq!(input.pending.load(Relaxed), 0);
 
         // First message blocks in GatedWriter; next 256 fill the bounded queue.
-        input.send(vec![b'A'; 1]).unwrap();
+        input.send(vec![b'A'; 1], 0).unwrap();
         // Wait until the worker has popped the first message and is parked in write().
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         while !input.sender.is_empty() && std::time::Instant::now() < deadline {
             thread::sleep(Duration::from_millis(1));
         }
         for _ in 0..256 {
-            input.send(vec![b'B'; 1]).unwrap();
+            input.send(vec![b'B'; 1], 0).unwrap();
         }
-        assert_eq!(input.send(vec![b'C'; 4]), Err("Terminal input queue is full"));
+        assert_eq!(input.send(vec![b'C'; 4], 0), Err("Terminal input queue is full"));
         // Pending count must reflect only the 257 accepted 1-byte messages.
         assert_eq!(input.pending.load(Relaxed), 257);
 
@@ -262,11 +271,11 @@ mod tests {
     fn writer_retries_partial_interrupted_and_would_block_without_duplicating() {
         let written = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let (done_tx, done_rx) = flume::bounded(1);
-        let (input, _output) = start(
+        let (mut input, _output) = start(
             FlakyWriter { step: 0, flushes: 0, written: written.clone(), done: Some(done_tx) },
             io::empty(),
         );
-        input.send(b"hello world".to_vec()).unwrap();
+        input.send(b"hello world".to_vec(), 0).unwrap();
         done_rx.recv_timeout(Duration::from_secs(2)).expect("flaky write did not flush");
         assert_eq!(*written.lock(), b"hello world");
     }
@@ -300,10 +309,10 @@ mod tests {
 
     #[test]
     fn reader_and_writer_report_errors_and_close_cleanly() {
-        let (input_zero, output_zero) = start(FailingWriter(Some(Ok(0))), BlockedReader {
+        let (mut input_zero, output_zero) = start(FailingWriter(Some(Ok(0))), BlockedReader {
             _dropped: DropSignal(flume::bounded(1).0),
         });
-        input_zero.send(b"x".to_vec()).unwrap();
+        input_zero.send(b"x".to_vec(), 0).unwrap();
         match output_zero.recv_timeout(Duration::from_secs(2)).unwrap() {
             Output::WriteError(msg) => assert_eq!(msg, "Terminal stopped accepting input"),
             _ => panic!("expected write-zero error"),
@@ -311,11 +320,11 @@ mod tests {
         drop(input_zero);
         drop(output_zero);
 
-        let (input_err, output_err) = start(
+        let (mut input_err, output_err) = start(
             FailingWriter(Some(Err(io::Error::new(ErrorKind::BrokenPipe, "pipe closed")))),
             BlockedReader { _dropped: DropSignal(flume::bounded(1).0) },
         );
-        input_err.send(b"x".to_vec()).unwrap();
+        input_err.send(b"x".to_vec(), 0).unwrap();
         match output_err.recv_timeout(Duration::from_secs(2)).unwrap() {
             Output::WriteError(msg) => assert!(msg.contains("Terminal write:") && msg.contains("pipe closed"), "{msg}"),
             _ => panic!("expected write error"),
