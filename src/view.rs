@@ -61,7 +61,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::LineLength;
-use alacritty_terminal::term::{Config, TermMode};
+use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{ClearMode, Color, Handler, NamedColor, Rgb};
 use gpui::{Edges, *};
 use std::cell::Cell;
@@ -218,6 +218,8 @@ pub enum TerminalIoStatus {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TerminalScroll {
     /// Lines towards older output when positive, towards newer when negative.
+    /// Stops at the oldest retained line or the live screen, even for
+    /// `i32::MAX` and `i32::MIN`.
     Lines(i32),
     /// One screen towards older output.
     PageUp,
@@ -227,6 +229,25 @@ pub enum TerminalScroll {
     Top,
     /// The live screen.
     Bottom,
+}
+
+impl TerminalScroll {
+    fn apply(self, term: &mut Term<GpuiEventProxy>) {
+        let scroll = match self {
+            TerminalScroll::Lines(lines) => {
+                // Alacritty adds the delta in i32 before clamping. Both
+                // offsets fit in i32 thanks to TermDimensions::MAX_HISTORY.
+                let offset = term.grid().display_offset() as i32;
+                let history = term.grid().history_size() as i32;
+                Scroll::Delta(lines.clamp(-offset, history - offset))
+            }
+            TerminalScroll::PageUp => Scroll::PageUp,
+            TerminalScroll::PageDown => Scroll::PageDown,
+            TerminalScroll::Top => Scroll::Top,
+            TerminalScroll::Bottom => Scroll::Bottom,
+        };
+        term.scroll_display(scroll);
+    }
 }
 
 /// Where the view is in its scrollback, from [`TerminalView::scroll_state`].
@@ -1141,7 +1162,7 @@ impl TerminalView {
         } else {
             return 0;
         };
-        let lines = (1 + (beyond / (g.height * 2.)) as i32).min(5);
+        let lines = 1 + (beyond / (g.height * 2.)).min(4.) as i32;
         if y < top { lines } else { -lines }
     }
 
@@ -1158,7 +1179,7 @@ impl TerminalView {
         let extended = self.state.with_term_mut(|term| {
             // Output or a resize can remove the selection between ticks.
             if lines != 0 && term.selection.is_some() {
-                term.scroll_display(Scroll::Delta(lines));
+                TerminalScroll::Lines(lines).apply(term);
             }
             point.line.0 -= term.grid().display_offset() as i32;
             let Some(selection) = &mut term.selection else { return false };
@@ -1176,9 +1197,18 @@ impl TerminalView {
         let Some(g) = self.geometry.get() else { return };
         let Some((point, _)) = self.hit(event.position) else { return };
         cx.stop_propagation();
-        self.scroll_remainder += event.delta.pixel_delta(g.height).y / g.height;
-        let lines = self.scroll_remainder.trunc() as i32;
-        self.scroll_remainder = self.scroll_remainder.fract();
+        // Converting a large line delta to pixels and back can overflow
+        // and leave a NaN remainder that swallows all subsequent events.
+        let delta = match event.delta {
+            ScrollDelta::Lines(delta) => delta.y,
+            ScrollDelta::Pixels(delta) => delta.y / g.height,
+        };
+        if !delta.is_finite() {
+            return;
+        }
+        let total = self.scroll_remainder + delta;
+        let lines = total as i32;
+        self.scroll_remainder = total.fract();
         if lines == 0 {
             return;
         }
@@ -1191,8 +1221,7 @@ impl TerminalView {
             };
             self.send(bytes.repeat(count), cx);
         } else if !mode.intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN) {
-            self.state.with_term_mut(|term| term.scroll_display(Scroll::Delta(lines)));
-            cx.notify();
+            self.scroll_display(TerminalScroll::Lines(lines), cx);
         }
     }
 
@@ -1394,14 +1423,7 @@ impl TerminalView {
 
     /// Move the view through its scrollback without telling the program.
     pub fn scroll_display(&mut self, scroll: TerminalScroll, cx: &mut Context<Self>) {
-        let scroll = match scroll {
-            TerminalScroll::Lines(lines) => Scroll::Delta(lines),
-            TerminalScroll::PageUp => Scroll::PageUp,
-            TerminalScroll::PageDown => Scroll::PageDown,
-            TerminalScroll::Top => Scroll::Top,
-            TerminalScroll::Bottom => Scroll::Bottom,
-        };
-        self.state.with_term_mut(|term| term.scroll_display(scroll));
+        self.state.with_term_mut(|term| scroll.apply(term));
         cx.notify();
     }
 

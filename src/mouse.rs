@@ -396,7 +396,7 @@ fn report(code: u8, pressed: bool, point: AlacPoint, mode: TermMode) -> Option<V
 /// This function generates the escape sequence for scroll wheel events.
 /// The behavior depends on the terminal mode:
 /// - In mouse mode: sends a mouse wheel report
-/// - In alternate screen without mouse mode: sends arrows only when mode 1007 is enabled
+/// - In alternate screen without mouse mode: sends up to five arrows when mode 1007 is enabled
 /// - In normal screen: returns None (let the terminal handle scrollback)
 ///
 /// # Arguments
@@ -457,7 +457,7 @@ pub fn scroll_report(
 ///
 /// A byte sequence containing the appropriate arrow key escape sequences.
 fn scroll_to_arrow_keys(delta: i32, mode: TermMode) -> Vec<u8> {
-    let count = delta.abs().min(5) as usize; // Limit to 5 lines per scroll
+    let count = delta.unsigned_abs().min(5) as usize;
 
     // Determine arrow key sequence based on mode
     let arrow_seq = if delta > 0 {
@@ -476,12 +476,7 @@ fn scroll_to_arrow_keys(delta: i32, mode: TermMode) -> Vec<u8> {
         }
     };
 
-    // Repeat the arrow key sequence
-    let mut result = Vec::with_capacity(arrow_seq.len() * count);
-    for _ in 0..count {
-        result.extend_from_slice(arrow_seq);
-    }
-    result
+    arrow_seq.repeat(count)
 }
 
 /// Encode modifier keys as a bitmask for mouse reporting.
@@ -827,15 +822,18 @@ mod tests {
 
     #[test]
     fn test_scroll_to_arrow_keys_limit() {
-        let mode = TermMode::empty();
-
-        // Very large scroll should be limited to 5 lines
-        let bytes = scroll_to_arrow_keys(100, mode);
-        let expected = b"\x1b[A\x1b[A\x1b[A\x1b[A\x1b[A";
-        assert_eq!(bytes, expected);
-
-        let bytes = scroll_to_arrow_keys(-100, mode);
-        let expected = b"\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B";
-        assert_eq!(bytes, expected);
+        let point = AlacPoint::new(Line(0), Column(0));
+        let mode = TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL;
+        for (mode, up, down) in [
+            (mode, b"\x1b[A", b"\x1b[B"),
+            (mode | TermMode::APP_CURSOR, b"\x1bOA", b"\x1bOB"),
+        ] {
+            for delta in [100, i32::MAX] {
+                assert_eq!(scroll_report(delta, point, 0, mode), Some(up.repeat(5)));
+            }
+            for delta in [-100, i32::MIN] {
+                assert_eq!(scroll_report(delta, point, 0, mode), Some(down.repeat(5)));
+            }
+        }
     }
 }

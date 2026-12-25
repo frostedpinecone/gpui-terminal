@@ -91,9 +91,13 @@ drop and both streams are nonblocking.
 A host's menus, toolbars and key bindings can drive the view. `write_bytes`
 and `paste_text` send input through the same bounded queue as the keyboard.
 `selected_text`, `copy_selection`, `select_all` and `clear_selection` work
-on the selection. `scroll_display` and `scroll_state` control and report
-the history position. Right and middle clicks reach the host unless the
+on the selection. Right and middle clicks reach the host unless the
 program tracks the mouse.
+
+`scroll_display` moves through history and `scroll_state` reports the
+position. Positive `TerminalScroll::Lines` values move toward older
+output and negative values return toward the live screen. Even the
+largest steps stop at the ends of the available history.
 
 On the primary screen, `clear` drops history and moves the cursor's line
 and the rows below it to the top. It preserves the cursor column, any
@@ -111,7 +115,9 @@ to the host and never reopens a closed stream.
 While a program such as Vim or tmux tracks the mouse, it receives the
 mouse. Holding Shift on the press keeps it for the view and the host: a
 Shift+drag selects text, which Ctrl+Shift+C copies, and none of that drag
-is reported to the program.
+is reported to the program. On the alternate screen with mouse reporting
+off and alternate scrolling enabled, a wheel event sends up to five Up
+or Down arrow keys.
 
 A drag that leaves the view goes on at the nearest cell, so a selection
 reaches the first and last column. Holding a selection drag above or below

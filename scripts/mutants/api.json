@@ -280,11 +280,21 @@
   {
     "name": "lines-scroll-the-other-way",
     "file": "src/view.rs",
-    "old": "            TerminalScroll::Lines(lines) => Scroll::Delta(lines),",
-    "new": "            TerminalScroll::Lines(lines) => Scroll::Delta(-lines),",
+    "old": "                Scroll::Delta(lines.clamp(-offset, history - offset))",
+    "new": "                Scroll::Delta(lines.saturating_neg().clamp(-offset, history - offset))",
     "expect": [
       "view::window_tests::the_host_can_scroll_through_the_history",
       "view::window_tests::written_and_pasted_text_goes_through_the_input_queue"
+    ]
+  },
+  {
+    "name": "unbounded-lines-reach-the-grid",
+    "file": "src/view.rs",
+    "old": "                let offset = term.grid().display_offset() as i32;\n                let history = term.grid().history_size() as i32;\n                Scroll::Delta(lines.clamp(-offset, history - offset))",
+    "new": "                Scroll::Delta(lines)",
+    "expect": [
+      "view::window_tests::the_host_can_scroll_through_the_history",
+      "view::window_tests::the_wheel_scrolls_history_or_goes_to_the_program"
     ]
   },
   {

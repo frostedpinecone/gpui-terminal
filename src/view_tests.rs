@@ -964,6 +964,11 @@ fn the_wheel_scrolls_history_or_goes_to_the_program(cx: &mut TestAppContext) {
     assert_eq!(fixture.scrolled(cx).0, 3);
     fixture.wheel(cx, -1.);
     assert_eq!(fixture.scrolled(cx).0, 2);
+    fixture.wheel(cx, i32::MAX as f32);
+    let (offset, history) = fixture.scrolled(cx);
+    assert_eq!(offset, history);
+    fixture.wheel(cx, i32::MIN as f32);
+    assert_eq!(fixture.scrolled(cx).0, 0);
 
     // On the alternate screen it sends arrow keys, unless the program turned
     // that off, and wheel reports once the program tracks the mouse.
@@ -978,6 +983,39 @@ fn the_wheel_scrolls_history_or_goes_to_the_program(cx: &mut TestAppContext) {
     fixture.wait_for_mode(cx, TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE, true);
     fixture.wheel(cx, -1.);
     fixture.wait_for_typed(cx, b"\x1b[A\x1b[A\x1b[<65;2;2M");
+}
+
+#[gpui::test]
+fn extreme_wheel_deltas_leave_the_next_scroll_usable(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    fixture.frame(cx);
+    let rows = fixture.state(cx).rows;
+    fixture.print(&"line\r\n".repeat(rows + 4));
+    wait(cx, "five lines of history", |cx| fixture.state(cx).history == 5);
+
+    fixture.wheel(cx, f32::MAX);
+    assert_eq!(fixture.state(cx).offset, 5);
+    fixture.wheel(cx, -1.);
+    assert_eq!(fixture.state(cx).offset, 4);
+    fixture.wheel(cx, f32::MIN);
+    assert_eq!(fixture.state(cx).offset, 0);
+    fixture.wheel(cx, 1.);
+    assert_eq!(fixture.state(cx).offset, 1);
+
+    // Keep a fractional line across invalid input and finish it with pixels.
+    fixture.wheel(cx, 0.5);
+    for delta in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        fixture.wheel(cx, delta);
+        assert_eq!(fixture.state(cx).offset, 1);
+    }
+    let height = fixture.terminal.read_with(cx, |view, _| view.geometry.get().unwrap().height);
+    let position = fixture.cell(cx, 1.5, 1.5);
+    fixture.mouse(cx).simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), height * 0.5)),
+        ..Default::default()
+    });
+    assert_eq!(fixture.state(cx).offset, 2);
 }
 
 #[gpui::test]
@@ -1273,6 +1311,10 @@ fn the_host_can_scroll_through_the_history(cx: &mut TestAppContext) {
     assert_eq!(scroll(TerminalScroll::PageDown).offset, history - rows);
     assert_eq!(scroll(TerminalScroll::Bottom).offset, 0);
     assert_eq!(scroll(TerminalScroll::Lines(-5)).offset, 0);
+    assert_eq!(scroll(TerminalScroll::Lines(1)).offset, 1);
+    assert_eq!(scroll(TerminalScroll::Lines(i32::MAX)).offset, history);
+    assert_eq!(scroll(TerminalScroll::Lines(1 - history as i32)).offset, 1);
+    assert_eq!(scroll(TerminalScroll::Lines(i32::MIN)).offset, 0);
 
     // Scrolling tells the program nothing.
     fixture.focus_terminal(cx);
@@ -1490,6 +1532,13 @@ fn a_selection_drag_held_above_or_below_scrolls_until_it_ends(cx: &mut TestAppCo
     // Further away it scrolls faster, but no more than five lines a tick.
     mouse.simulate_mouse_move(far_above, MouseButton::Left, none);
     tick(cx, 2);
+    assert_eq!(offset(cx), 13);
+    // Even a distance too large for an i32 keeps the five-line cap.
+    mouse.simulate_mouse_move(point(anchor.x, px(f32::MAX)), MouseButton::Left, none);
+    tick(cx, 1);
+    assert_eq!(offset(cx), 8);
+    mouse.simulate_mouse_move(point(anchor.x, px(f32::MIN)), MouseButton::Left, none);
+    tick(cx, 1);
     assert_eq!(offset(cx), 13);
     // Back over the grid the scrolling stops.
     mouse.simulate_mouse_move(anchor, MouseButton::Left, none);

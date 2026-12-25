@@ -230,10 +230,37 @@
   {
     "name": "wheel-never-scrolls-history",
     "file": "src/view.rs",
-    "old": "            self.state.with_term_mut(|term| term.scroll_display(Scroll::Delta(lines)));\n",
+    "old": "            self.scroll_display(TerminalScroll::Lines(lines), cx);\n",
     "new": "",
     "expect": [
       "view::window_tests::the_wheel_scrolls_history_or_goes_to_the_program"
+    ]
+  },
+  {
+    "name": "wheel-lines-overflow-in-pixels",
+    "file": "src/view.rs",
+    "old": "        let delta = match event.delta {\n            ScrollDelta::Lines(delta) => delta.y,\n            ScrollDelta::Pixels(delta) => delta.y / g.height,\n        };\n        if !delta.is_finite() {\n            return;\n        }\n        let total = self.scroll_remainder + delta;",
+    "new": "        let total = self.scroll_remainder + event.delta.pixel_delta(g.height).y / g.height;",
+    "expect": [
+      "view::window_tests::extreme_wheel_deltas_leave_the_next_scroll_usable"
+    ]
+  },
+  {
+    "name": "nonfinite-wheel-delta-poisons-the-remainder",
+    "file": "src/view.rs",
+    "old": "        if !delta.is_finite() {\n            return;\n        }\n",
+    "new": "",
+    "expect": [
+      "view::window_tests::extreme_wheel_deltas_leave_the_next_scroll_usable"
+    ]
+  },
+  {
+    "name": "alternate-scroll-negates-the-minimum-delta",
+    "file": "src/mouse.rs",
+    "old": "    let count = delta.unsigned_abs().min(5) as usize;",
+    "new": "    let count = delta.abs().min(5) as usize;",
+    "expect": [
+      "mouse::tests::test_scroll_to_arrow_keys_limit"
     ]
   },
   {
@@ -332,8 +359,8 @@
   {
     "name": "edge-scroll-ignores-the-distance",
     "file": "src/view.rs",
-    "old": "        let lines = (1 + (beyond / (g.height * 2.)) as i32).min(5);",
-    "new": "        let lines = 1 + (beyond / (g.height * 1000.)) as i32;",
+    "old": "        let lines = 1 + (beyond / (g.height * 2.)).min(4.) as i32;",
+    "new": "        let lines = 1 + (beyond / (g.height * 1000.)).min(4.) as i32;",
     "expect": [
       "view::window_tests::a_selection_drag_held_above_or_below_scrolls_until_it_ends"
     ]
@@ -341,8 +368,17 @@
   {
     "name": "edge-scroll-has-no-speed-limit",
     "file": "src/view.rs",
-    "old": "        let lines = (1 + (beyond / (g.height * 2.)) as i32).min(5);",
+    "old": "        let lines = 1 + (beyond / (g.height * 2.)).min(4.) as i32;",
     "new": "        let lines = 1 + (beyond / (g.height * 2.)) as i32;",
+    "expect": [
+      "view::window_tests::a_selection_drag_held_above_or_below_scrolls_until_it_ends"
+    ]
+  },
+  {
+    "name": "edge-scroll-adds-before-the-cap",
+    "file": "src/view.rs",
+    "old": "        let lines = 1 + (beyond / (g.height * 2.)).min(4.) as i32;",
+    "new": "        let lines = (1 + (beyond / (g.height * 2.)) as i32).min(5);",
     "expect": [
       "view::window_tests::a_selection_drag_held_above_or_below_scrolls_until_it_ends"
     ]

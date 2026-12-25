@@ -131,13 +131,16 @@ fn replay(cols: usize, rows: usize, steps: &[Step]) -> Result<(), String> {
 fn an_unrepaired_terminal_panics_in_the_harness() {
     use alacritty_terminal::vte::ansi::Processor;
 
+    let renderer = TerminalRenderer::new("x".into(), px(14.), 1.0, ColorPalette::default());
     let result = catch_unwind(AssertUnwindSafe(|| {
         let (tx, _rx) = channel();
         let size = crate::terminal::TermDimensions::new(12, 4);
         let mut term = Term::new(Config::default(), &size, GpuiEventProxy::new(tx));
         let mut parser: Processor = Processor::new();
         parser.advance(&mut term, "水\r\x1b[P".as_bytes());
-        let _ = term.renderable_content();
+        // Without overflow checks the cursor column wraps to usize::MAX.
+        // The failure then occurs when painting reads the cursor cell.
+        paint_reads(&term, &renderer);
     }));
     assert!(result.is_err(), "the control did not panic, so the harness cannot see crashes");
 }
