@@ -1,24 +1,22 @@
 //! # gpui-terminal
 //!
-//! A terminal emulator component for embedding in [GPUI](https://gpui.rs) applications.
+//! [`TerminalView`] is a beta terminal widget for [GPUI](https://gpui.rs).
+//! It uses [alacritty_terminal](https://docs.rs/crate/alacritty_terminal/0.25.1)
+//! to parse ANSI and VT sequences and maintain the grid and scrollback.
 //!
-//! This library provides [`TerminalView`], a complete terminal emulator that can be
-//! embedded in any GPUI application. It uses [alacritty_terminal](https://docs.rs/alacritty_terminal)
-//! for VTE parsing and terminal state management, providing a production-ready terminal
-//! with full ANSI escape sequence support.
+//! The view handles GPUI keystrokes. It does not accept text committed by
+//! input methods such as IBus or Fcitx, or implement the Kitty keyboard
+//! protocol (`CSI u`). For example, Enter and Shift+Enter both send a
+//! carriage return.
 //!
 //! ## Features
 //!
-//! - **Full Terminal Emulation**: VTE-compliant terminal powered by alacritty_terminal
-//! - **Color Support**: 16 ANSI colors, 256-color mode, and 24-bit true color (RGB)
-//! - **GPUI Integration**: Implements GPUI's `Render` trait for seamless embedding
-//! - **Flexible I/O**: Accepts arbitrary [`std::io::Read`]/[`std::io::Write`] streams
-//!   (works with any PTY implementation)
-//! - **Customizable Colors**: Builder pattern for configuring the full color palette
-//! - **Event Callbacks**: Hooks for resize, exit, bell, title changes, and clipboard operations
-//! - **Keyboard Input**: Full keyboard support including control sequences, function keys,
-//!   and application cursor mode
-//! - **Push-based I/O**: Efficient async architecture that only wakes when data arrives
+//! - Cursor movement, screen erasure, scroll margins and the alternate screen
+//! - Configurable [`ColorPalette`] with ANSI, indexed and RGB colors
+//! - Control keys, navigation, F1–F12 and application cursor mode
+//! - Callbacks for resize, exit, bell, title changes and clipboard requests
+//! - Bounded queues and separate [`std::io::Read`] and [`std::io::Write`]
+//!   workers. Nonblocking streams retry `WouldBlock` after 8 ms.
 //!
 //! ## Quick Start
 //!
@@ -244,14 +242,11 @@
 //!
 //! | Feature | Status |
 //! |---------|--------|
-//! | Text rendering | ✅ Full support |
-//! | Bold/italic/underline | ✅ Full support |
-//! | 16 ANSI colors | ✅ Full support |
-//! | 256-color mode | ✅ Full support |
-//! | True color (24-bit) | ✅ Full support |
-//! | Keyboard input | ✅ Full support |
-//! | Application cursor mode | ✅ Full support |
-//! | Function keys (F1-F12) | ✅ Full support |
+//! | Text rendering | Bold, italic and single underline |
+//! | Colors | 16 ANSI colors, 256 indexed colors and 24-bit RGB |
+//! | Keyboard input | [`input`] maps keystrokes to text, control bytes and escape sequences |
+//! | Application cursor mode | Unmodified arrows, Home and End use SS3 |
+//! | Function keys | F1–F12 with Shift, Alt and Ctrl modifiers |
 //! | Mouse reporting | Click, motion and wheel in legacy, UTF-8 and SGR modes |
 //! | Mouse selection | Drag, double-click for words, triple-click for lines |
 //! | Scrollback | Mouse wheel with a configurable history limit |

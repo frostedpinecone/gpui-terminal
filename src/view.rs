@@ -398,8 +398,8 @@ pub type ExitCallback = Box<dyn Fn(&mut Window, &mut Context<TerminalView>)>;
 
 /// The main terminal view component for GPUI applications.
 ///
-/// `TerminalView` is a GPUI entity that implements the [`Render`] trait,
-/// providing a complete terminal emulator that can be embedded in any GPUI application.
+/// `TerminalView` implements [`Render`] and exchanges bytes with streams
+/// supplied by the host application.
 ///
 /// # Responsibilities
 ///

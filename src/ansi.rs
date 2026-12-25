@@ -1,9 +1,12 @@
-//! Adapt size and color queries. Capture palette overrides when parsing
-//! a query. Alacritty normally defers the lookup to its event consumer.
+//! Adapt screen erasure, size queries and color queries.
+//!
+//! Capture palette overrides when parsing a query. Alacritty normally
+//! defers the lookup to its event consumer.
 //! By then another command in the same read (or another pair in the
 //! same OSC 4) can change the answer.
 use crate::event::GpuiEventProxy;
 use alacritty_terminal::event::{Event, EventListener};
+use alacritty_terminal::index::Line;
 use alacritty_terminal::term::Term;
 use alacritty_terminal::vte::ansi;
 use std::sync::Arc;
@@ -27,6 +30,16 @@ macro_rules! forward {
 }
 
 impl ansi::Handler for TerminalHandler<'_> {
+    fn clear_screen(&mut self, mode: ansi::ClearMode) {
+        // Alacritty 0.25.1 skips the first row for CSI 1 J on row two.
+        // Use its background reset and leave the cursor row and selection
+        // to the normal handler. Remove this when using a fixed release.
+        if matches!(mode, ansi::ClearMode::Above) && self.term.grid().cursor.point.line == Line(1) {
+            self.term.grid_mut().reset_region(..Line(1));
+        }
+        ansi::Handler::clear_screen(self.term, mode);
+    }
+
     fn text_area_size_pixels(&mut self) {
         // Alacritty 0.25 multiplies in u16. Each factor fits but a large
         // grid or font can make the pixel extent exceed 65535.
@@ -67,7 +80,6 @@ impl ansi::Handler for TerminalHandler<'_> {
     forward!((shape: ansi::CursorShape) => set_cursor_shape);
     forward!((intermediate: Option<char>) => identify_terminal);
     forward!((mode: ansi::LineClearMode) => clear_line);
-    forward!((mode: ansi::ClearMode) => clear_screen);
     forward!((mode: ansi::TabulationClearMode) => clear_tabs);
     forward!((attr: ansi::Attr) => terminal_attribute);
     forward!((mode: ansi::Mode) => set_mode, unset_mode, report_mode);

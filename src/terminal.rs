@@ -610,6 +610,54 @@ mod tests {
     }
 
     #[test]
+    fn erase_above_uses_the_background_and_preserves_unaffected_rows() {
+        use alacritty_terminal::index::{Line, Point, Side};
+        use alacritty_terminal::selection::{Selection, SelectionType};
+        use alacritty_terminal::vte::ansi::{Color, NamedColor};
+
+        let rows = ["hist", "abcd", "efgh", "ijkl", "keep"];
+        for line in 0..=2 {
+            let cursor = Point::new(Line(line), Column(1));
+            for selected in -1..=3 {
+                let (tx, _rx) = channel();
+                let mut state = TerminalState::new(4, 4, GpuiEventProxy::new(tx));
+                state.process_bytes(rows.join("\r\n").as_bytes());
+                state.process_bytes(format!("\x1b[{};2H\x1b[48;5;123m", line + 1).as_bytes());
+                let point = Point::new(Line(selected), Column(0));
+                let mut selection = Selection::new(SelectionType::Simple, point, Side::Left);
+                selection.update(point, Side::Right);
+                state.with_term_mut(|term| {
+                    term.scroll_display(Scroll::Top);
+                    assert_eq!(term.grid().display_offset(), 1);
+                    assert_eq!(term.grid().cursor.point, cursor);
+                    term.selection = Some(selection.clone());
+                });
+
+                state.process_bytes(b"\x1b[1J");
+                state.with_term(|term| {
+                    let grid = term.grid();
+                    assert_eq!(grid.cursor.point, cursor);
+                    assert_eq!((grid.history_size(), grid.display_offset()), (1, 1));
+                    let touched = (0..=line).contains(&selected);
+                    assert_eq!(term.selection, (!touched).then_some(selection));
+                    for (row, text) in (-1..=3).zip(rows) {
+                        for (col, ch) in text.chars().enumerate() {
+                            let point = Point::new(Line(row), Column(col));
+                            let expected = if row >= 0 && point <= cursor {
+                                (' ', Color::Indexed(123))
+                            } else {
+                                (ch, Color::Named(NamedColor::Background))
+                            };
+                            let cell = &grid[point];
+                            assert_eq!((cell.c, cell.bg), expected, "cursor {cursor:?}, cell {point:?}");
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
     fn osc_limits_preserve_whole_commands_at_every_read_boundary() {
         use crate::TerminalEvent;
         use alacritty_terminal::index::{Line, Point};

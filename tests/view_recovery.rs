@@ -1,5 +1,5 @@
-//! Headless checks of the public view API. Run the remaining opt-in checks
-//! with `cargo test --locked --test view_recovery -- --ignored`.
+//! Headless checks of the public view API. The opt-in PTY check uses
+//! a disposable Linux terminal on x86-64.
 
 use gpui::{AppContext, Entity, TestAppContext};
 use gpui_terminal::{TerminalConfig, TerminalEvent, TerminalScroll, TerminalView};
@@ -123,13 +123,15 @@ fn clear_below_the_scroll_region_preserves_a_pending_wrap(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-#[ignore = "erasing above the second row currently leaves the first row behind"]
 fn erase_above_includes_the_first_row(cx: &mut TestAppContext) {
-    let (view, output) = open(cx, io::sink());
-    let before = screen(cx, &view, &output, "old\r\nabc\r\nkeep\x07");
-    assert_eq!(before.as_deref(), Some("old\nabc\nkeep"));
-    let after = screen(cx, &view, &output, "\x1b[2;2H\x1b[1J\x07");
-    assert_eq!(after.as_deref(), Some("\n  c\nkeep"));
+    // At the same cursor position, erasing below must leave row one alone.
+    for (command, expected) in [("\x1b[1J\x07", "\n  c\nkeep"), ("\x1b[J\x07", "old\na")] {
+        let (view, output) = open(cx, io::sink());
+        let before = screen(cx, &view, &output, "old\r\nabc\r\nkeep\x1b[2;2H\x07");
+        assert_eq!(before.as_deref(), Some("old\nabc\nkeep"));
+        let after = screen(cx, &view, &output, command);
+        assert_eq!(after.as_deref(), Some(expected), "{command:?}");
+    }
 }
 
 #[gpui::test]

@@ -1,5 +1,41 @@
 [
   {
+    "name": "erase-above-skips-first-row",
+    "file": "src/ansi.rs",
+    "old": "        if matches!(mode, ansi::ClearMode::Above) && self.term.grid().cursor.point.line == Line(1) {\n            self.term.grid_mut().reset_region(..Line(1));\n        }\n",
+    "new": "",
+    "expect": [
+      "terminal::tests::erase_above_uses_the_background_and_preserves_unaffected_rows"
+    ]
+  },
+  {
+    "name": "erase-below-also-clears-first-row",
+    "file": "src/ansi.rs",
+    "old": "        if matches!(mode, ansi::ClearMode::Above) && self.term.grid().cursor.point.line == Line(1) {",
+    "new": "        if self.term.grid().cursor.point.line == Line(1) {",
+    "expect": [
+      "erase_above_includes_the_first_row"
+    ]
+  },
+  {
+    "name": "erase-above-loses-background",
+    "file": "src/ansi.rs",
+    "old": "            self.term.grid_mut().reset_region(..Line(1));",
+    "new": "            self.term.grid_mut()[Line(0)].reset(&Default::default());",
+    "expect": [
+      "terminal::tests::erase_above_uses_the_background_and_preserves_unaffected_rows"
+    ]
+  },
+  {
+    "name": "erase-above-drops-unrelated-selection",
+    "file": "src/ansi.rs",
+    "old": "            self.term.grid_mut().reset_region(..Line(1));",
+    "new": "            self.term.grid_mut().reset_region(..Line(1));\n            self.term.selection = None;",
+    "expect": [
+      "terminal::tests::erase_above_uses_the_background_and_preserves_unaffected_rows"
+    ]
+  },
+  {
     "name": "repairs-removed",
     "file": "src/terminal.rs",
     "old": "pub(crate) fn repair_grid(term: &mut Term<GpuiEventProxy>) {\n",

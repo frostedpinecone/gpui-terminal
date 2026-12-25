@@ -131,6 +131,9 @@ and the byte offset of the clicked character, and runs before the built-in
 formats. They still apply when it returns `None`.
 
 The view does not accept text from input methods such as IBus or Fcitx.
+It uses [legacy key sequences](src/input.rs) and does not implement the
+Kitty keyboard protocol (`CSI u`). Enter and Shift+Enter both send a
+carriage return.
 
 ## Configuration
 
@@ -236,19 +239,17 @@ cargo test --locked --lib line_spacing_centers_glyphs_and_underlines -- --ignore
 ```
 
 The default [recovery checks](tests/view_recovery.rs) cover Clear with
-scroll margins, Reset during an interrupted escape sequence, refused
-paste, partial writes, blocked writes and flushes, and errors racing
-output closure.
+scroll margins, erasing through the cursor (`CSI 1 J`), Reset during an
+interrupted escape sequence, refused paste, partial writes, blocked
+writes and flushes, and errors racing output closure.
 Run just these checks without a display or desktop clipboard.
 
 ```sh
 cargo test --locked --test view_recovery
 ```
 
-Run the opt-in checks separately. The check for erasing above the cursor
-from the second row still fails. On Linux x86-64
-an additional control observes the writer's drop behavior on a fresh
-PTY without starting a shell.
+On Linux x86-64, run the opt-in check for the writer's drop behavior
+on a fresh PTY without starting a shell.
 
 ```sh
 cargo test --locked --test view_recovery -- --ignored
