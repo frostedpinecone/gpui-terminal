@@ -11,10 +11,38 @@
   {
     "name": "canvas-keeps-the-configured-size",
     "file": "src/view.rs",
-    "old": "                        if cols != term.columns() || rows != term.screen_lines() {",
-    "new": "                        if false && (cols != term.columns() || rows != term.screen_lines()) {",
+    "old": "                        let changed = size.apply(&mut term);",
+    "new": "                        let changed = false;",
     "expect": [
       "view::window_tests::the_first_frame_sizes_the_grid_to_the_view"
+    ]
+  },
+  {
+    "name": "collapsed-canvas-reflows-to-minimum",
+    "file": "src/view.rs",
+    "old": "                        let Some(size) = TermDimensions::checked(\n                            (width / renderer.cell_width) as usize,\n                            (height / renderer.cell_height) as usize,\n                        ) else {\n                            geometry.set(None);\n                            return;\n                        };",
+    "new": "                        let size = TermDimensions::new(\n                            (width / renderer.cell_width) as usize,\n                            (height / renderer.cell_height) as usize,\n                        );",
+    "expect": [
+      "view::window_tests::unusable_frames_preserve_history_and_pty_size_until_the_next_resize",
+      "view::window_tests::collapsing_the_grid_during_a_drag_releases_at_the_last_cell"
+    ]
+  },
+  {
+    "name": "cached-cell-metrics-are-trusted",
+    "file": "src/render.rs",
+    "old": "        }) && valid_cell_metric(self.cell_width) && valid_cell_metric(self.cell_height) {",
+    "new": "        }) {",
+    "expect": [
+      "view::window_tests::invalid_metrics_are_repaired_before_measurement_and_on_cache_hits"
+    ]
+  },
+  {
+    "name": "grid-area-is-unbounded",
+    "file": "src/terminal.rs",
+    "old": "            || columns * screen_lines > 1_048_576\n",
+    "new": "",
+    "expect": [
+      "terminal::tests::grid_limits_are_checked_before_allocating"
     ]
   },
   {

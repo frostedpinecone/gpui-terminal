@@ -50,13 +50,13 @@ use crate::osc::OscFilter;
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::Column;
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config, Term, TermMode, color};
+use alacritty_terminal::term::{Config, MIN_COLUMNS, MIN_SCREEN_LINES, Term, TermMode, color};
 use alacritty_terminal::vte::ansi::{Handler, Processor};
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// Simple dimensions implementation for terminal initialization.
+/// Visible dimensions for both the main and alternate grids.
 #[derive(Clone, Copy)]
 pub(crate) struct TermDimensions {
     columns: usize,
@@ -64,11 +64,37 @@ pub(crate) struct TermDimensions {
 }
 
 impl TermDimensions {
-    pub(crate) fn new(columns: usize, screen_lines: usize) -> Self {
-        Self {
-            columns: columns.max(alacritty_terminal::term::MIN_COLUMNS),
-            screen_lines: screen_lines.max(alacritty_terminal::term::MIN_SCREEN_LINES),
+    const MAX_ROWS: usize = 1024;
+    // Reflow adds the screen height to the history limit. Grid lines and
+    // offsets must also remain addressable as signed Alacritty line indices.
+    pub(crate) const MAX_HISTORY: usize = i32::MAX as usize - Self::MAX_ROWS;
+
+    // Alacritty grows rows at the old width before changing columns and
+    // reserves scrollback in chunks. Limit each axis as well as the area.
+    pub(crate) fn checked(columns: usize, screen_lines: usize) -> Option<Self> {
+        if !(MIN_COLUMNS..=2048).contains(&columns)
+            || !(MIN_SCREEN_LINES..=Self::MAX_ROWS).contains(&screen_lines)
+            || columns * screen_lines > 1_048_576
+        {
+            return None;
         }
+        Some(Self { columns, screen_lines })
+    }
+
+    // At creation there is no previous grid to keep.
+    pub(crate) fn new(columns: usize, screen_lines: usize) -> Self {
+        Self::checked(columns.max(MIN_COLUMNS), screen_lines.max(MIN_SCREEN_LINES))
+            .unwrap_or(Self { columns: 80, screen_lines: 24 })
+    }
+
+    // Check and apply the change under one lock. Notify the PTY after
+    // releasing it, and only if the grid actually changed.
+    pub(crate) fn apply(self, term: &mut Term<GpuiEventProxy>) -> bool {
+        if self.columns == term.columns() && self.screen_lines == term.screen_lines() {
+            return false;
+        }
+        term.resize(self);
+        true
     }
 }
 
@@ -148,6 +174,10 @@ pub struct TerminalState {
 
 impl TerminalState {
     /// Create a new terminal state with the given dimensions.
+    ///
+    /// Dimensions below 2 columns or 1 row are raised to those minima.
+    /// Requests above 2048 columns, 1024 rows or 1,048,576 visible cells
+    /// fall back to 80 columns by 24 rows.
     ///
     /// # Arguments
     ///
@@ -277,8 +307,8 @@ impl TerminalState {
 
     /// Resize the terminal to new dimensions.
     ///
-    /// This method updates the terminal's internal grid to match the new size.
-    /// It should be called when the terminal view is resized.
+    /// Sizes outside the limits of [`Self::new`] leave the grid unchanged,
+    /// including requests for fewer than two columns or one row.
     ///
     /// # Arguments
     ///
@@ -298,7 +328,9 @@ impl TerminalState {
     /// terminal.resize(120, 30);
     /// ```
     pub fn resize(&mut self, cols: usize, rows: usize) {
-        self.with_term_mut(|term| term.resize(TermDimensions::new(cols, rows)));
+        if let Some(size) = TermDimensions::checked(cols, rows) {
+            self.with_term_mut(|term| size.apply(term));
+        }
     }
 
     /// Get the current terminal mode.
@@ -413,7 +445,8 @@ impl TerminalState {
 
     fn remember(&self, term: &Term<GpuiEventProxy>) -> GridSnapshot {
         let snapshot = GridSnapshot {
-            size: TermDimensions::new(term.columns(), term.screen_lines()),
+            // A caller with raw access can also resize the underlying Term.
+            size: TermDimensions { columns: term.columns(), screen_lines: term.screen_lines() },
             mode: *term.mode(),
         };
         *self.last_observed.lock() = snapshot;
@@ -501,6 +534,28 @@ mod tests {
             // We can't easily test the exact content without more complex grid inspection
             assert!(grid.columns() == 80);
         });
+    }
+
+    #[test]
+    fn grid_limits_are_checked_before_allocating() {
+        // Exercise extreme inputs on the dimension value alone. Even a
+        // regression here must not ask Alacritty to allocate that grid.
+        for (cols, rows) in [
+            (usize::MAX, usize::MAX), (2049, 1), (2, 1025), (2048, 513),
+        ] {
+            let size = TermDimensions::new(cols, rows);
+            assert_eq!((size.columns(), size.screen_lines()), (80, 24), "{cols}x{rows}");
+        }
+        for (cols, rows) in [(2, 1), (2048, 512), (1024, 1024)] {
+            let size = TermDimensions::new(cols, rows);
+            assert_eq!((size.columns(), size.screen_lines()), (cols, rows));
+        }
+        let (tx, _) = channel();
+        let mut state = TerminalState::new(2049, 1, GpuiEventProxy::new(tx));
+        assert_eq!((state.cols(), state.rows()), (80, 24));
+        state.resize(12, 4);
+        state.resize(2, 1025);
+        assert_eq!((state.cols(), state.rows()), (12, 4));
     }
 
     #[test]

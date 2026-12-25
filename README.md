@@ -130,13 +130,20 @@ The view does not accept text from input methods such as IBus or Fcitx.
 
 ## Configuration
 
-Set the initial dimensions, history limit, font and colours together.
-Use finite, positive font sizes and line-height multipliers. Keep room
-for at least two columns and one row after padding to avoid reflowing
-history to the minimum grid size.
+The [grid](src/terminal.rs) accepts 2–2048 columns and 1–1024 rows,
+up to 1,048,576 visible cells. Creation raises smaller dimensions to
+the minimum and uses 80×24 for oversized requests. A resize outside
+these limits, including a panel too small after padding, leaves the grid,
+history and PTY size unchanged.
+
+The [view](src/view.rs) clamps font sizes to 6–256 px and uses 14 px
+for nonfinite sizes. Line-height multipliers outside 0.5–8.0 become
+1.0. Negative or nonfinite padding becomes zero on that edge.
 Name a monospace font that is installed. On Linux, GPUI 0.3.0 draws the
 generic name `monospace`, which is also the default, and missing fonts
 with a proportional font.
+
+Set the initial dimensions, history limit, font and colours together.
 
 ```rust
 let colors = ColorPalette::builder()
@@ -208,6 +215,14 @@ changes. Run only these tests.
 
 ```sh
 cargo test --locked --lib window_tests
+```
+
+On Linux with DejaVu Sans Mono and a headless GPU adapter, compare glyph
+and underline positions in two in-memory captures at 1.0× and 1.5× line
+height.
+
+```sh
+cargo test --locked --lib line_spacing_centers_glyphs_and_underlines -- --ignored
 ```
 
 The default [recovery checks](tests/view_recovery.rs) cover Reset during

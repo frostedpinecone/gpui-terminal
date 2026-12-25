@@ -1,6 +1,7 @@
-//! Capture palette overrides at the exact point a query is parsed. Alacritty
-//! normally defers the lookup to its event consumer. By then another command
-//! in the same read (or another pair in the same OSC 4) can change the answer.
+//! Adapt size and color queries. Capture palette overrides when parsing
+//! a query. Alacritty normally defers the lookup to its event consumer.
+//! By then another command in the same read (or another pair in the
+//! same OSC 4) can change the answer.
 use crate::event::GpuiEventProxy;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::term::Term;
@@ -26,6 +27,16 @@ macro_rules! forward {
 }
 
 impl ansi::Handler for TerminalHandler<'_> {
+    fn text_area_size_pixels(&mut self) {
+        // Alacritty 0.25 multiplies in u16. Each factor fits but a large
+        // grid or font can make the pixel extent exceed 65535.
+        self.events.send_event(Event::TextAreaSizeRequest(Arc::new(|size| {
+            let height = u32::from(size.num_lines) * u32::from(size.cell_height);
+            let width = u32::from(size.num_cols) * u32::from(size.cell_width);
+            format!("\x1b[4;{height};{width}t")
+        })));
+    }
+
     fn dynamic_color_sequence(&mut self, prefix: String, index: usize, terminator: &str) {
         let color = self.term.colors()[index];
         let terminator = terminator.to_owned();
@@ -40,7 +51,7 @@ impl ansi::Handler for TerminalHandler<'_> {
         backspace, carriage_return, linefeed, bell, substitute, newline, set_horizontal_tabstop,
         save_cursor_position, restore_cursor_position, reset_state, reverse_index,
         set_keypad_application_mode, unset_keypad_application_mode, decaln, push_title, pop_title,
-        text_area_size_pixels, text_area_size_chars, report_keyboard_mode, report_modify_other_keys,
+        text_area_size_chars, report_keyboard_mode, report_modify_other_keys,
     );
     forward!((n: usize) =>
         goto_col, insert_blank, move_up, move_down, device_status, move_forward, move_backward,

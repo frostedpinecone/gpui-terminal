@@ -141,6 +141,25 @@ impl BackgroundRect {
     }
 }
 
+pub(crate) fn font_metrics(font_size: Pixels, multiplier: f32) -> (Pixels, f32) {
+    let size = f32::from(font_size);
+    let size = if size.is_finite() { size.clamp(6., 256.) } else { 14. };
+    let multiplier = if (0.5..=8.).contains(&multiplier) { multiplier } else { 1. };
+    (px(size), multiplier)
+}
+
+pub(crate) fn valid_padding(padding: Edges<Pixels>) -> Edges<Pixels> {
+    padding.map(|edge| {
+        let value = f32::from(*edge);
+        if value.is_finite() && value >= 0. { *edge } else { px(0.) }
+    })
+}
+
+// Both hit testing and terminal size replies need nonzero cell dimensions.
+fn valid_cell_metric(value: Pixels) -> bool {
+    (1.0..=f32::from(u16::MAX)).contains(&f32::from(value))
+}
+
 /// Terminal renderer with font settings and cell dimensions.
 ///
 /// This struct manages the rendering of terminal content, including text,
@@ -211,7 +230,8 @@ impl TerminalRenderer {
     ///
     /// # Returns
     ///
-    /// A new `TerminalRenderer` instance with default cell dimensions.
+    /// Font sizes are limited to 6–256 px, with 14 px for nonfinite values.
+    /// Multipliers outside 0.5–8.0 use 1.0.
     ///
     /// # Examples
     ///
@@ -228,10 +248,10 @@ impl TerminalRenderer {
         line_height_multiplier: f32,
         palette: ColorPalette,
     ) -> Self {
-        // Default cell dimensions - will be measured on first paint
-        // Using 0.6 as approximate em-width ratio for monospace fonts
+        let (font_size, line_height_multiplier) = font_metrics(font_size, line_height_multiplier);
+        // Approximate metrics until the first paint.
         let cell_width = font_size * 0.6;
-        let cell_height = font_size * 1.4; // Line height with some spacing
+        let cell_height = font_size * 1.4 * line_height_multiplier;
 
         Self {
             font_family,
@@ -256,10 +276,13 @@ impl TerminalRenderer {
     ///
     /// * `window` - The GPUI window for text system access
     pub fn measure_cell(&mut self, window: &mut Window) {
+        // The font settings and measured dimensions are public fields.
+        (self.font_size, self.line_height_multiplier) =
+            font_metrics(self.font_size, self.line_height_multiplier);
         let mult_bits = self.line_height_multiplier.to_bits();
         if self.measured_key.as_ref().is_some_and(|(family, size, bits)| {
             family == &self.font_family && *size == self.font_size && *bits == mult_bits
-        }) {
+        }) && valid_cell_metric(self.cell_width) && valid_cell_metric(self.cell_height) {
             return;
         }
 
@@ -288,16 +311,18 @@ impl TerminalRenderer {
         // the full cell height in terminal fonts.
         let shaped = measure("│", FontWeight::NORMAL, FontStyle::Normal);
 
-        // Get the width from the shaped line
-        if shaped.width > px(0.0) {
-            self.cell_width = shaped.width;
-        }
-
-        // Calculate height from ascent + descent with optional multiplier
-        let line_height = (shaped.ascent + shaped.descent).ceil();
-        if line_height > px(0.0) {
-            self.cell_height = line_height * self.line_height_multiplier;
-        }
+        // Derive fallbacks from the current font, never the previous measurement.
+        self.cell_width = if valid_cell_metric(shaped.width) {
+            shaped.width
+        } else {
+            self.font_size * 0.6
+        };
+        let height = (shaped.ascent + shaped.descent).ceil() * self.line_height_multiplier;
+        self.cell_height = if valid_cell_metric(height) {
+            height
+        } else {
+            self.font_size * 1.4 * self.line_height_multiplier
+        };
 
         // Verify ASCII advances match cell_width across styles before batching
         // runs; proportional fallback fonts otherwise drift out of their cells.
@@ -308,7 +333,7 @@ impl TerminalRenderer {
                 && (wide - self.cell_width).abs() <= px(0.5)
                 && (narrow - wide).abs() <= px(0.05)
         };
-        self.is_monospace = self.cell_width > px(0.0)
+        self.is_monospace = valid_cell_metric(shaped.width)
             && is_mono_style(FontWeight::NORMAL, FontStyle::Normal)
             && is_mono_style(FontWeight::BOLD, FontStyle::Normal)
             && is_mono_style(FontWeight::NORMAL, FontStyle::Italic)
@@ -551,6 +576,10 @@ impl TerminalRenderer {
         window: &mut Window,
         _cx: &mut App,
     ) {
+        if !valid_cell_metric(self.cell_width) || !valid_cell_metric(self.cell_height) {
+            return;
+        }
+        let padding = valid_padding(padding);
         // Get terminal dimensions
         let grid = term.grid();
         let num_lines = grid.screen_lines();
@@ -581,9 +610,6 @@ impl TerminalRenderer {
             y: bounds.origin.y + padding.top,
         };
 
-        // Calculate vertical offset to center text in cell
-        let base_height = self.cell_height / self.line_height_multiplier;
-        let vertical_offset = (self.cell_height - base_height) / 2.0;
         let family: SharedString = self.font_family.clone().into();
         let batch_features = FontFeatures::disable_ligatures();
 
@@ -734,7 +760,6 @@ impl TerminalRenderer {
             }
 
             // Third pass: paint batched ASCII runs and individual complex glyphs
-            let y = y_base + vertical_offset;
             for run in text_runs {
                 let x = origin.x + self.cell_width * (run.start_col as f32);
                 let batched_ascii = self.is_monospace && run.text.len() > 1 && run.text.is_ascii();
@@ -783,8 +808,9 @@ impl TerminalRenderer {
                     batched_ascii.then_some(self.cell_width),
                 );
 
+                // GPUI centers the baseline and underline in the supplied height.
                 let _ = shaped_line.paint(
-                    Point { x, y },
+                    Point { x, y: y_base },
                     self.cell_height,
                     gpui::TextAlign::Left,
                     None,

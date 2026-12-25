@@ -29,5 +29,9 @@ filedescriptor = "0.8"
 # Window tests run the view in GPUI's headless test platform.
 gpui = { version = "=0.3.0", features = ["test-support"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Opt-in pixel checks use the same text and GPU backends as Linux GPUI.
+gpui_renderer_wgpu = { version = "=0.3.0", features = ["test-support"] }
+
 [profile.dev.package."*"]
 debug = false

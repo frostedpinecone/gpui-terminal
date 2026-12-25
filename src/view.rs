@@ -52,7 +52,7 @@ use crate::colors::ColorPalette;
 use crate::event::{GpuiEventProxy, TerminalEvent};
 use crate::input::keystroke_to_bytes;
 use crate::link::{self, LinkMatcher, TerminalLink};
-use crate::render::TerminalRenderer;
+use crate::render::{TerminalRenderer, font_metrics, valid_padding};
 use crate::mouse;
 use crate::stream::{self, Output};
 use crate::terminal::{TermDimensions, TerminalState, repair_grid};
@@ -144,32 +144,44 @@ struct Pending {
 /// ```
 #[derive(Clone, Debug)]
 pub struct TerminalConfig {
-    /// Number of columns (character width) in the terminal
+    /// Initial columns, subject to the grid limits in [`TerminalState::new`].
     pub cols: usize,
 
-    /// Number of rows (lines) in the terminal
+    /// Initial rows, subject to the grid limits in [`TerminalState::new`].
     pub rows: usize,
 
     /// Font family name (e.g., "Fira Code", "JetBrains Mono")
     pub font_family: String,
 
-    /// Font size in pixels
+    /// Font size in pixels, clamped to 6–256. Nonfinite values use 14.
     pub font_size: Pixels,
 
-    /// Maximum number of scrollback lines to keep in history
+    /// Maximum lines of history, limited to fit signed grid indices with the screen.
     pub scrollback: usize,
 
     /// Multiplier for line height to accommodate tall glyphs (e.g., nerd fonts)
-    /// Default is 1.0 (no extra height)
+    /// Values outside 0.5–8.0 use the default 1.0 (no extra height).
     pub line_height_multiplier: f32,
 
     /// Padding around the terminal content (top, right, bottom, left)
-    /// The padding area renders with the terminal's background color
+    /// Negative or nonfinite edges are treated as zero.
     pub padding: Edges<Pixels>,
 
     /// Color palette for terminal colors (16 ANSI colors, 256 extended colors,
     /// foreground, background, and cursor colors)
     pub colors: ColorPalette,
+}
+
+impl TerminalConfig {
+    fn normalize(&mut self) {
+        let size = TermDimensions::new(self.cols, self.rows);
+        self.cols = size.columns();
+        self.rows = size.screen_lines();
+        self.scrollback = self.scrollback.min(TermDimensions::MAX_HISTORY);
+        (self.font_size, self.line_height_multiplier) =
+            font_metrics(self.font_size, self.line_height_multiplier);
+        self.padding = valid_padding(self.padding);
+    }
 }
 
 impl Default for TerminalConfig {
@@ -531,13 +543,14 @@ impl TerminalView {
     pub fn new<W, R>(
         stdin_writer: W,
         stdout_reader: R,
-        config: TerminalConfig,
+        mut config: TerminalConfig,
         cx: &mut Context<Self>,
     ) -> Self
     where
         W: Write + Send + 'static,
         R: Read + Send + 'static,
     {
+        config.normalize();
         // Create event channel for terminal events
         let (event_tx, event_rx) = mpsc::channel();
 
@@ -995,9 +1008,10 @@ impl TerminalView {
             self.edge_scroll = None;
         }
         let press = self.link_press.take();
-        let Some((point, side)) = self.hit(event.position) else { return };
+        let hit = self.hit(event.position);
         let mode = self.state.mode();
         if let Some((start, edge, link)) = press
+            && let Some((point, side)) = hit
             && event.button == MouseButton::Left
             && event.modifiers == Modifiers::control()
             && !mode.intersects(TermMode::MOUSE_MODE)
@@ -1007,7 +1021,7 @@ impl TerminalView {
             cx.emit(link);
         }
         if let Some(bytes) = self.mouse_reports.release(
-            event.button, point, modifiers(event.modifiers), mode,
+            event.button, hit.map(|(point, _)| point), modifiers(event.modifiers), mode,
         ) {
             self.send(bytes, cx);
         }
@@ -1133,18 +1147,18 @@ impl TerminalView {
 
     /// Resize the grid of a view that is not painted, such as a hidden one.
     ///
-    /// A painted view needs no call: it takes its size from its bounds on
-    /// every frame, which also undoes a size set here. The resize callback
-    /// receives the new size.
+    /// A painted view takes its size from its bounds on each usable frame.
+    /// Sizes outside the limits of [`TerminalState::resize`] keep the grid
+    /// and scrollback unchanged. Only a change triggers the resize callback.
     ///
     /// # Arguments
     ///
     /// * `cols` - New number of columns
     /// * `rows` - New number of rows
     pub fn resize(&mut self, cols: usize, rows: usize) {
-        self.state.resize(cols, rows);
-        if let Some(callback) = &self.resize_callback {
-            let (cols, rows) = self.dimensions();
+        let Some(size) = TermDimensions::checked(cols, rows) else { return };
+        let changed = self.state.with_term_mut(|term| size.apply(term));
+        if changed && let Some(callback) = &self.resize_callback {
             callback(cols, rows);
         }
     }
@@ -1176,7 +1190,8 @@ impl TerminalView {
     ///
     /// * `config` - The new configuration to apply
     /// * `cx` - The context for triggering a repaint
-    pub fn update_config(&mut self, config: TerminalConfig, cx: &mut Context<Self>) {
+    pub fn update_config(&mut self, mut config: TerminalConfig, cx: &mut Context<Self>) {
+        config.normalize();
         if self.config.scrollback != config.scrollback {
             self.state.with_term_mut(|term| term.set_options(Config {
                 scrolling_history: config.scrollback,
@@ -1422,6 +1437,17 @@ impl Render for TerminalView {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
+                        // Collapsed panes must not reflow history to a 2×1 grid.
+                        // Leave no stale hit target while the grid is hidden.
+                        let width = bounds.size.width - padding.left - padding.right;
+                        let height = bounds.size.height - padding.top - padding.bottom;
+                        let Some(size) = TermDimensions::checked(
+                            (width / renderer.cell_width) as usize,
+                            (height / renderer.cell_height) as usize,
+                        ) else {
+                            geometry.set(None);
+                            return;
+                        };
                         // The element only hears of moves over it. A drag
                         // that leaves the view goes on through the window.
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -1434,21 +1460,12 @@ impl Render for TerminalView {
                             width: renderer.cell_width,
                             height: renderer.cell_height,
                         }));
-                        let width = bounds.size.width - padding.left - padding.right;
-                        let height = bounds.size.height - padding.top - padding.bottom;
-                        let size = TermDimensions::new(
-                            (width / renderer.cell_width) as usize,
-                            (height / renderer.cell_height) as usize,
-                        );
-                        let (cols, rows) = (size.columns(), size.screen_lines());
                         let mut term = state.lock();
-                        if cols != term.columns() || rows != term.screen_lines() {
-                            term.resize(size);
+                        let changed = size.apply(&mut term);
+                        if changed && let Some(callback) = &resize_callback {
                             repair_grid(&mut term);
                             drop(term);
-                            if let Some(callback) = &resize_callback {
-                                callback(cols, rows);
-                            }
+                            callback(size.columns(), size.screen_lines());
                             term = state.lock();
                         }
                         repair_grid(&mut term);
@@ -1480,13 +1497,29 @@ mod tests {
         assert_eq!(focus_change(true, state.mode(), &mut mouse), b"\x1b[I");
         mouse.pressed(MouseButton::Left, cell);
         assert_eq!(focus_change(false, state.mode(), &mut mouse), b"\x1b[<0;3;2m\x1b[O");
-        assert_eq!(mouse.release(MouseButton::Left, cell, 0, state.mode()), None);
+        assert_eq!(mouse.release(MouseButton::Left, Some(cell), 0, state.mode()), None);
 
         state.process_bytes(b"\x1b[?1004l");
         assert!(focus_change(true, state.mode(), &mut mouse).is_empty());
         mouse.pressed(MouseButton::Right, cell);
         assert_eq!(focus_change(false, state.mode(), &mut mouse), b"\x1b[<2;3;2m");
         assert!(focus_change(false, state.mode(), &mut mouse).is_empty());
+    }
+
+    #[test]
+    fn pixel_queries_handle_areas_wider_and_taller_than_u16() {
+        let (tx, rx) = mpsc::channel();
+        let mut state = TerminalState::new(80, 24, GpuiEventProxy::new(tx));
+        state.process_bytes(b"\x1b[14t");
+        let TerminalEvent::Request(request) = rx.try_recv().unwrap() else {
+            panic!("missing pixel size request");
+        };
+        let size = WindowSize { num_lines: 512, num_cols: 1024, cell_width: 80, cell_height: 144 };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            query_reply(request, size, &ColorPalette::default())
+        }));
+        assert!(result.is_ok(), "pixel size reply overflowed");
+        assert_eq!(result.unwrap().as_deref(), Some("\x1b[4;73728;81920t"));
     }
 
     #[test]

@@ -302,10 +302,12 @@ impl MouseReports {
     pub fn release(
         &mut self,
         button: MouseButton,
-        mut point: AlacPoint,
+        point: Option<AlacPoint>,
         modifiers: u8,
         mode: TermMode,
     ) -> Option<Vec<u8>> {
+        // The pane can collapse after the press and before mouse-up.
+        let mut point = point.or(self.last_cell)?;
         if !self.pressed.remove(&button) {
             return None;
         }
@@ -322,13 +324,12 @@ impl MouseReports {
     // A hidden view might never see the corresponding mouse-up event.
     pub fn finish_drags(&mut self, mode: TermMode) -> Vec<u8> {
         let mut bytes = Vec::new();
-        if let Some(point) = self.last_cell.take() {
-            for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
-                if let Some(release) = self.release(button, point, 0, mode) {
-                    bytes.extend(release);
-                }
+        for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+            if let Some(release) = self.release(button, None, 0, mode) {
+                bytes.extend(release);
             }
         }
+        self.last_cell = None;
         bytes
     }
 
@@ -644,14 +645,14 @@ mod tests {
         let mode = TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE;
         reports.pressed(left, cell(1));
         assert_eq!(reports.motion(Some(left), cell(2), 0, mode), Some(b"\x1b[<32;3;2M".to_vec()));
-        assert_eq!(reports.release(left, cell(0), 0, mode), Some(b"\x1b[<0;1;2m".to_vec()));
+        assert_eq!(reports.release(left, Some(cell(0)), 0, mode), Some(b"\x1b[<0;1;2m".to_vec()));
         assert_eq!(reports.motion(Some(left), cell(3), 0, mode), None);
-        assert_eq!(reports.release(left, cell(4), 0, mode), None);
+        assert_eq!(reports.release(left, Some(cell(4)), 0, mode), None);
         let all = TermMode::MOUSE_MOTION | TermMode::SGR_MOUSE;
         assert_eq!(reports.motion(Some(left), cell(5), 0, all), Some(b"\x1b[<35;6;2M".to_vec()));
 
         reports.pressed(left, cell(1));
-        assert_eq!(reports.release(left, cell(300), 0, TermMode::MOUSE_DRAG),
+        assert_eq!(reports.release(left, Some(cell(300)), 0, TermMode::MOUSE_DRAG),
             Some(b"\x1b[M#\xff\x22".to_vec()));
     }
 

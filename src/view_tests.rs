@@ -310,6 +310,157 @@ fn a_hidden_view_drops_oversized_titles_and_still_answers_queries(cx: &mut TestA
 }
 
 #[gpui::test]
+fn invalid_metrics_are_repaired_before_measurement_and_on_cache_hits(cx: &mut TestAppContext) {
+    let window = cx.add_empty_window();
+    window.update(|window, _| {
+        for bad in [0., -1., f32::MIN_POSITIVE, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, f32::MAX] {
+            let mut renderer = crate::TerminalRenderer::new(
+                "monospace".into(), px(bad), bad, Default::default(),
+            );
+            assert!((6.0..=256.).contains(&f32::from(renderer.font_size)), "{bad}");
+            assert_eq!(renderer.line_height_multiplier, 1.);
+            renderer.measure_cell(window);
+            let cell = (renderer.cell_width, renderer.cell_height);
+            assert!(cell.0 >= px(1.) && cell.1 >= px(1.));
+            renderer.cell_width = px(bad);
+            renderer.cell_height = px(bad);
+            renderer.measure_cell(window);
+            assert_eq!((renderer.cell_width, renderer.cell_height), cell, "{bad}");
+            renderer.font_size = px(bad);
+            renderer.line_height_multiplier = bad;
+            renderer.measure_cell(window);
+            assert_eq!((renderer.cell_width, renderer.cell_height), cell);
+        }
+    });
+}
+
+#[gpui::test]
+fn view_normalizes_initial_and_updated_metrics(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let invalid = TerminalConfig {
+        font_size: px(-5.),
+        line_height_multiplier: f32::MIN_POSITIVE,
+        padding: gpui::Edges {
+            top: px(-1.), right: px(f32::NAN), bottom: px(f32::INFINITY), left: px(3.),
+        },
+        ..Default::default()
+    };
+    let terminal = cx.new(|cx| TerminalView::new(io::sink(), io::empty(), invalid.clone(), cx));
+    terminal.update(cx, |view, cx| {
+        let check = |view: &TerminalView| {
+            let config = view.config();
+            assert_eq!(config.font_size, px(6.));
+            assert_eq!(config.line_height_multiplier, 1.);
+            assert_eq!(view.renderer.font_size, config.font_size);
+            assert_eq!(view.renderer.line_height_multiplier, config.line_height_multiplier);
+            assert_eq!(config.padding, gpui::Edges { left: px(3.), ..Default::default() });
+        };
+        check(view);
+        view.update_config(TerminalConfig::default(), cx);
+        assert_eq!(view.config().font_size, px(14.));
+        view.update_config(invalid, cx);
+        check(view);
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn unusable_frames_preserve_history_and_pty_size_until_the_next_resize(cx: &mut TestAppContext) {
+    use portable_pty::PtySize;
+
+    cx.executor().allow_parking();
+    let initial = PtySize { cols: 12, rows: 3, ..Default::default() };
+    let pair = portable_pty::native_pty_system().openpty(initial).unwrap();
+    let master = Mutex::new(pair.master);
+    let sizes = Arc::new(Mutex::new(Vec::new()));
+    let observed = sizes.clone();
+    let typed = Typed::default();
+    let (output, printed) = mpsc::channel();
+    let config = TerminalConfig { cols: 12, rows: 3, ..Default::default() };
+    let terminal = cx.new(|cx| {
+        TerminalView::new(typed.clone(), Printed(printed, Vec::new()), config, cx)
+            .with_resize_callback(move |cols, rows| {
+                let master = master.lock().unwrap();
+                master.resize(PtySize {
+                    cols: cols.try_into().unwrap(), rows: rows.try_into().unwrap(), ..Default::default()
+                }).unwrap();
+                let size = master.get_size().unwrap();
+                observed.lock().unwrap().push((size.cols, size.rows));
+            })
+    });
+    let window = cx.add_empty_window();
+    let draw = |window: &mut VisualTestContext, width, height| {
+        window.draw(Point::default(), gpui::size(px(width), px(height)), |_, _| {
+            div().size_full().child(terminal.clone())
+        });
+    };
+    let history = terminal.update(window, |view, cx| {
+        view.state.process_bytes(b"first\r\nsecond\r\nthird\r\nfourth\r\nfifth");
+        view.scroll_display(TerminalScroll::Top, cx);
+        view.scroll_state()
+    });
+    assert_eq!(history, ScrollState { offset: 2, history: 2, rows: 3 });
+    for (width, height, padding) in [
+        (0., 0., 0.), (1., 150., 0.), (300., 1., 0.), (30_000., 150., 0.), (300., 150., 299.),
+    ] {
+        if padding > 0. {
+            terminal.update(window, |view, cx| {
+                let mut config = view.config().clone();
+                config.padding.right = px(padding);
+                view.update_config(config, cx);
+            });
+        }
+        draw(window, width, height);
+        terminal.read_with(window, |view, _| {
+            assert_eq!(view.dimensions(), (12, 3), "{width}x{height}");
+            assert_eq!(view.scroll_state(), history);
+            assert!(view.hit(Point::default()).is_none());
+        });
+        assert!(sizes.lock().unwrap().is_empty());
+    }
+    terminal.update(window, |view, cx| {
+        view.resize(1, 3);
+        view.resize(2049, 1);
+        view.resize(12, 3);
+        assert_eq!(view.dimensions(), (12, 3));
+        view.select_all(cx);
+        assert_eq!(view.selected_text().unwrap().trim(), "first\nsecond\nthird\nfourth\nfifth");
+        view.update_config(TerminalConfig::default(), cx);
+    });
+    draw(window, 300., 150.);
+    draw(window, 300., 150.);
+    let (cols, rows, width, height) = terminal.read_with(cx, |view, _| {
+        let (cols, rows) = view.dimensions();
+        let g = view.geometry.get().unwrap();
+        let width = f32::from(g.width).round() as usize * cols;
+        let height = f32::from(g.height).round() as usize * rows;
+        (cols, rows, width, height)
+    });
+    assert!(cols > 12 && rows > 3);
+    assert_eq!(*sizes.lock().unwrap(), [(cols as u16, rows as u16)]);
+    output.send(b"\x1b[18t\x1b[14t".to_vec()).unwrap();
+    let expected = format!("\x1b[8;{rows};{cols}t\x1b[4;{height};{width}t");
+    wait(cx, "both size replies", |_| typed.bytes.lock().unwrap().len() >= expected.len());
+    assert_eq!(*typed.bytes.lock().unwrap(), expected.as_bytes());
+    terminal.update(cx, |view, _| view.resize(2, 1));
+    assert_eq!(*sizes.lock().unwrap(), [(cols as u16, rows as u16), (2, 1)]);
+}
+
+#[gpui::test]
+fn history_limits_leave_room_for_the_screen_during_reflow(cx: &mut TestAppContext) {
+    cx.skip_drawing();
+    let fixture = open(cx);
+    fixture.terminal.update(cx, |view, cx| {
+        let mut config = view.config().clone();
+        config.scrollback = usize::MAX;
+        view.update_config(config, cx);
+        assert!(view.config().scrollback <= i32::MAX as usize - 1024);
+        view.resize(40, 4);
+        assert_eq!(view.dimensions(), (40, 4));
+    });
+}
+
+#[gpui::test]
 fn the_first_frame_sizes_the_grid_to_the_view(cx: &mut TestAppContext) {
     let fixture = open(cx);
     assert_eq!(fixture.terminal.read_with(cx, |view, _| view.config().cols), 80);
@@ -323,6 +474,70 @@ fn the_first_frame_sizes_the_grid_to_the_view(cx: &mut TestAppContext) {
     assert!(columns > 2 && columns != 80 && rows > 1 && rows != 24, "{columns}x{rows}");
     fixture.print("\x1b[18t");
     fixture.wait_for_typed(cx, format!("\x1b[8;{rows};{columns}t").as_bytes());
+}
+
+// Compare the ink in two real GPU captures. The first row includes descenders,
+// the second has a solid underline wider than the ink in the narrow glyphs.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a headless GPU adapter and DejaVu Sans Mono"]
+fn line_spacing_centers_glyphs_and_underlines() -> anyhow::Result<()> {
+    use gpui_renderer_wgpu::{CosmicTextSystem, WgpuHeadlessRenderer};
+
+    let mut cx = gpui::HeadlessAppContext::with_platform(
+        Arc::new(CosmicTextSystem::new("DejaVu Sans Mono")),
+        Arc::new(()),
+        || Ok(Some(Box::new(WgpuHeadlessRenderer::new()?))),
+    );
+    let window = cx.open_window(gpui::size(px(200.), px(140.)), |_, cx| {
+        cx.new(|cx| {
+            let config = TerminalConfig {
+                font_family: "DejaVu Sans Mono".into(),
+                font_size: px(24.),
+                ..Default::default()
+            };
+            let mut view = TerminalView::new(io::sink(), io::empty(), config, cx);
+            view.state.process_bytes(b"\x1b[?25l\x1b[38;2;255;0;0mHgy\r\n\x1b[4;38;2;0;255;0miiiiii");
+            view
+        })
+    })?;
+    let mut capture = |multiplier| -> anyhow::Result<_> {
+        window.update(&mut cx, |view, _, cx| {
+            let mut config = view.config().clone();
+            config.line_height_multiplier = multiplier;
+            view.update_config(config, cx);
+        })?;
+        let scale = cx.update_window(window.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.scale_factor()
+        })?;
+        let cell = window.read_with(&cx, |view, _| view.geometry.get().unwrap())?;
+        let height = f32::from(cell.height) * scale;
+        let width = f32::from(cell.width) * scale;
+        let image = cx.capture_screenshot(window.into())?;
+        let mut glyph = Vec::new();
+        let mut underline = Vec::new();
+        for (y, row) in image.rows().enumerate() {
+            if row.clone().any(|p| p[0] > 128 && p[1] < 64) {
+                glyph.push(y as f32);
+            }
+            if row.filter(|p| p[1] > 128 && p[0] < 64).count() as f32 > 5. * width {
+                underline.push(y as f32 - height);
+            }
+        }
+        assert!(glyph.len() > 10 && !underline.is_empty(), "missing glyphs or underline");
+        let ink = [glyph[0], *glyph.last().unwrap(), *underline.last().unwrap()];
+        assert!(ink.iter().all(|y| (0.0..height).contains(y)), "{ink:?} in {height}px");
+        Ok((height, ink))
+    };
+    let (normal, before) = capture(1.)?;
+    let (tall, after) = capture(1.5)?;
+    assert_eq!(tall, normal * 1.5);
+    for (a, b) in before.into_iter().zip(after) {
+        assert!((b - a - (tall - normal) / 2.).abs() <= 1., "{before:?} -> {after:?}");
+    }
+    Ok(())
 }
 
 #[gpui::test]
@@ -420,6 +635,28 @@ fn a_drag_that_ends_outside_the_view_releases_the_button_once(cx: &mut TestAppCo
     mouse.simulate_mouse_up(outside(), MouseButton::Left, none);
     fixture.keys(cx, "z");
     fixture.wait_for_typed(cx, format!("{reports}z").as_bytes());
+}
+
+#[gpui::test]
+fn collapsing_the_grid_during_a_drag_releases_at_the_last_cell(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    fixture.print("\x1b[?1002h\x1b[?1006h");
+    fixture.wait_for_mode(cx, TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE, true);
+    fixture.frame(cx);
+    let press = fixture.cell(cx, 2.5, 1.5);
+    fixture.mouse(cx).simulate_mouse_down(press, MouseButton::Left, Modifiers::none());
+    fixture.wait_for_typed(cx, b"\x1b[<0;3;2M");
+
+    fixture.terminal.update(cx, |view, cx| {
+        let mut config = view.config().clone();
+        config.padding.right = px(424.);
+        view.update_config(config, cx);
+    });
+    fixture.frame(cx);
+    assert!(fixture.terminal.read_with(cx, |view, _| view.hit(press).is_none()));
+    fixture.mouse(cx).simulate_mouse_up(outside(), MouseButton::Left, Modifiers::none());
+    fixture.keys(cx, "z");
+    fixture.wait_for_typed(cx, b"\x1b[<0;3;2M\x1b[<0;3;2mz");
 }
 
 #[gpui::test]
