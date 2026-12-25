@@ -1314,11 +1314,11 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// Clear the scrollback and everything above the cursor's line, which
-    /// becomes the first row, so a shell's prompt stays in place.
+    /// Clear the scrollback and move the cursor's line to the first row,
+    /// keeping the cursor column, pending wrap and the lines below it.
     ///
-    /// Modes stay as the program set them; see [`reset`](Self::reset). While
-    /// a program uses the alternate screen, only the selection is cleared.
+    /// The program keeps its scroll margins and modes. On the alternate
+    /// screen only the selection is cleared. See also [`reset`](Self::reset).
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.end_selection_drag();
         self.state.with_term_mut(|term| {
@@ -1326,11 +1326,13 @@ impl TerminalView {
             if term.mode().contains(TermMode::ALT_SCREEN) {
                 return;
             }
-            // Scrolling up from the first row moves the rows above the
-            // cursor into the history, which is cleared next.
-            let above = term.grid().cursor.point.line.0.max(0);
-            Handler::scroll_up(term, above as usize);
-            term.grid_mut().cursor.point.line = Line(0);
+            // Handler::scroll_up would move only the program's scrolling
+            // region. Scroll the whole grid without changing its margins.
+            let grid = term.grid_mut();
+            let visible = Line(0)..grid.bottommost_line() + 1;
+            let above = grid.cursor.point.line.0.max(0) as usize;
+            grid.scroll_up(&visible, above);
+            grid.cursor.point.line = Line(0);
             Handler::clear_screen(term, ClearMode::Saved);
         });
         cx.notify();

@@ -1127,13 +1127,19 @@ fn clear_keeps_the_cursor_line_and_reset_starts_over(cx: &mut TestAppContext) {
     assert_eq!(fixture.row(cx, 0), "prompt>");
     assert!((1..rows).all(|row| fixture.row(cx, row).is_empty()));
     // The cursor moved up with its line.
-    fixture.print("x");
-    wait(cx, "the next output", |cx| fixture.row(cx, 0) == "prompt>x");
+    fixture.print("x\x07");
+    wait(cx, "the next output", |_| fixture.events.borrow().iter().any(|e| e == "bell"));
+    assert_eq!(fixture.row(cx, 0), "prompt>x");
 
     // A full-screen program's screen is not the view's to clear.
     fixture.print("\x1b[?1049h\x1b[H\x1b[?1000h\x1b[?25lFULL\r\nsecond");
     wait(cx, "the alternate screen", |cx| fixture.row(cx, 1) == "second");
-    fixture.terminal.update(cx, |view, cx| view.clear(cx));
+    fixture.terminal.update(cx, |view, cx| {
+        view.select_all(cx);
+        assert_eq!(view.selected_text().as_deref(), Some("FULL\nsecond"));
+        view.clear(cx);
+        assert_eq!(view.selected_text(), None);
+    });
     assert_eq!((fixture.row(cx, 0), fixture.row(cx, 1)), ("FULL".to_string(), "second".to_string()));
     assert!(fixture.mode(cx).contains(TermMode::ALT_SCREEN | TermMode::MOUSE_REPORT_CLICK));
     assert!(!fixture.mode(cx).contains(TermMode::SHOW_CURSOR));

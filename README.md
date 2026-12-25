@@ -89,9 +89,10 @@ on the selection. `scroll_display` and `scroll_state` control and report
 the history position. Right and middle clicks reach the host unless the
 program tracks the mouse.
 
-On the primary screen with default scroll margins, `clear` drops history
-and moves the cursor's line to the top. Custom margins can cause it to
-lose the prompt. On the alternate screen it only clears the selection.
+On the primary screen, `clear` drops history and moves the cursor's line
+and the rows below it to the top. It preserves the cursor column, any
+pending wrap at the right edge and the program's scroll margins.
+On the alternate screen it only clears the selection.
 
 `reset` clears both screens and history, returns to the primary screen,
 and restores the configured colors and default terminal modes. It drops
@@ -234,17 +235,18 @@ height.
 cargo test --locked --lib line_spacing_centers_glyphs_and_underlines -- --ignored
 ```
 
-The default [recovery checks](tests/view_recovery.rs) cover Reset during
-an interrupted escape sequence, refused paste, partial writes, blocked
-writes and flushes, and errors racing output closure.
+The default [recovery checks](tests/view_recovery.rs) cover Clear with
+scroll margins, Reset during an interrupted escape sequence, refused
+paste, partial writes, blocked writes and flushes, and errors racing
+output closure.
 Run just these checks without a display or desktop clipboard.
 
 ```sh
 cargo test --locked --test view_recovery
 ```
 
-Run the opt-in checks separately. Two assertions currently fail on
-Clear with scroll margins and erase above the cursor. On Linux x86-64
+Run the opt-in checks separately. The check for erasing above the cursor
+from the second row still fails. On Linux x86-64
 an additional control observes the writer's drop behavior on a fresh
 PTY without starting a shell.
 

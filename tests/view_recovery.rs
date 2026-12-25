@@ -72,15 +72,54 @@ fn reset_restores_plain_text_parsing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "clear currently scrolls only within the program's margins"]
 fn clear_keeps_the_prompt_with_scroll_margins(cx: &mut TestAppContext) {
     let (view, output) = open(cx, io::sink());
-    for setup in ["old\r\nrow\r\nprompt>\x07", "old\r\nrow\r\nprompt>\x1b[2;3r\x1b[3;8H\x07"] {
+    for (setup, expected) in [
+        ("old\r\nrow\r\nprompt>\x07", "prompt>x\n\nmove\nnext"),
+        ("old\r\nrow\r\nprompt>\x1b[2;3r\x1b[3;8H\x07", "prompt>x\nmove\nnext\nhold"),
+    ] {
         view.update(cx, |view, cx| view.reset(cx));
         assert_eq!(screen(cx, &view, &output, setup).as_deref(), Some("old\nrow\nprompt>"));
         view.update(cx, |view, cx| view.clear(cx));
         assert_eq!(screen(cx, &view, &output, "x\x07").as_deref(), Some("prompt>x"));
+
+        // A line feed on row three scrolls only with the custom margins.
+        // In that case the first and fourth rows must both stay put.
+        let scrolled = screen(cx, &view, &output, "\x1b[4;1Hhold\x1b[3;1Hmove\r\nnext\x07");
+        assert_eq!(scrolled.as_deref(), Some(expected));
     }
+}
+
+#[gpui::test]
+fn clear_above_the_scroll_region_keeps_later_rows_and_discards_history(cx: &mut TestAppContext) {
+    let (view, output) = open(cx, io::sink());
+    // Keep rows three and four scrollable. The prompt is on row two.
+    let setup = "history\r\nold\r\nprompt>\r\nthird\r\nlast\x1b[3;4r\x1b[2;8H\x07";
+    let before = screen(cx, &view, &output, setup);
+    assert_eq!(before.as_deref(), Some("history\nold\nprompt>\nthird\nlast"));
+    view.update(cx, |view, cx| {
+        view.scroll_display(TerminalScroll::Top, cx);
+        assert_eq!(view.scroll_state().offset, 1);
+        view.clear(cx);
+        assert_eq!(view.scroll_state().history, 0);
+        assert_eq!(view.scroll_state().offset, 0);
+        assert_eq!(view.selected_text(), None);
+    });
+    let after = screen(cx, &view, &output, "x\x07");
+    assert_eq!(after.as_deref(), Some("prompt>x\nthird\nlast"));
+}
+
+#[gpui::test]
+fn clear_below_the_scroll_region_preserves_a_pending_wrap(cx: &mut TestAppContext) {
+    let (view, output) = open(cx, io::sink());
+    // Fill all 16 columns of row four. Only rows two and three scroll.
+    let setup = "old\r\ntwo\r\nthree\x1b[2;3r\x1b[4;1H123456789prompt>\x07";
+    let before = screen(cx, &view, &output, setup);
+    assert_eq!(before.as_deref(), Some("old\ntwo\nthree\n123456789prompt>"));
+    view.update(cx, |view, cx| view.clear(cx));
+    // The next character wraps to the second row, joined on copy.
+    let after = screen(cx, &view, &output, "x\x07");
+    assert_eq!(after.as_deref(), Some("123456789prompt>x"));
 }
 
 #[gpui::test]

@@ -147,8 +147,8 @@
   {
     "name": "clear-keeps-rows-above-the-cursor",
     "file": "src/view.rs",
-    "old": "            Handler::scroll_up(term, above as usize);\n",
-    "new": "            let _ = above;\n",
+    "old": "            let visible = Line(0)..grid.bottommost_line() + 1;\n            let above = grid.cursor.point.line.0.max(0) as usize;\n            grid.scroll_up(&visible, above);\n",
+    "new": "",
     "expect": [
       "view::window_tests::clear_keeps_the_cursor_line_and_reset_starts_over"
     ]
@@ -156,8 +156,46 @@
   {
     "name": "clear-leaves-the-cursor-behind",
     "file": "src/view.rs",
-    "old": "            term.grid_mut().cursor.point.line = Line(0);\n",
+    "old": "            grid.cursor.point.line = Line(0);\n",
     "new": "",
+    "expect": [
+      "view::window_tests::clear_keeps_the_cursor_line_and_reset_starts_over"
+    ]
+  },
+  {
+    "name": "clear-scrolls-only-within-margins",
+    "file": "src/view.rs",
+    "old": "            let grid = term.grid_mut();\n            let visible = Line(0)..grid.bottommost_line() + 1;\n            let above = grid.cursor.point.line.0.max(0) as usize;\n            grid.scroll_up(&visible, above);\n            grid.cursor.point.line = Line(0);\n",
+    "new": "            let above = term.grid().cursor.point.line.0.max(0);\n            Handler::scroll_up(term, above as usize);\n            term.grid_mut().cursor.point.line = Line(0);\n",
+    "expect": [
+      "clear_keeps_the_prompt_with_scroll_margins",
+      "clear_above_the_scroll_region_keeps_later_rows_and_discards_history",
+      "clear_below_the_scroll_region_preserves_a_pending_wrap"
+    ]
+  },
+  {
+    "name": "clear-resets-the-scroll-region",
+    "file": "src/view.rs",
+    "old": "            Handler::clear_screen(term, ClearMode::Saved);\n",
+    "new": "            Handler::clear_screen(term, ClearMode::Saved);\n            let cursor = term.grid().cursor.clone();\n            Handler::set_scrolling_region(term, 1, None);\n            term.grid_mut().cursor = cursor;\n",
+    "expect": [
+      "clear_keeps_the_prompt_with_scroll_margins"
+    ]
+  },
+  {
+    "name": "clear-loses-the-pending-wrap",
+    "file": "src/view.rs",
+    "old": "            grid.cursor.point.line = Line(0);\n",
+    "new": "            grid.cursor.point.line = Line(0);\n            grid.cursor.input_needs_wrap = false;\n",
+    "expect": [
+      "clear_below_the_scroll_region_preserves_a_pending_wrap"
+    ]
+  },
+  {
+    "name": "clear-leaves-a-full-screen-selection",
+    "file": "src/view.rs",
+    "old": "            term.selection = None;\n            if term.mode().contains(TermMode::ALT_SCREEN) {\n                return;\n            }\n",
+    "new": "            if term.mode().contains(TermMode::ALT_SCREEN) {\n                return;\n            }\n            term.selection = None;\n",
     "expect": [
       "view::window_tests::clear_keeps_the_cursor_line_and_reset_starts_over"
     ]
