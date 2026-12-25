@@ -46,6 +46,7 @@
 
 use crate::ansi::TerminalHandler;
 use crate::event::GpuiEventProxy;
+use crate::osc::OscFilter;
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::Column;
 use alacritty_terminal::term::cell::Flags;
@@ -141,6 +142,7 @@ pub struct TerminalState {
 
     /// VTE parser for converting byte streams into terminal actions.
     parser: Processor,
+    osc: OscFilter,
     event_proxy: GpuiEventProxy,
 }
 
@@ -192,6 +194,7 @@ impl TerminalState {
             last_observed: Mutex::new(GridSnapshot { size: dimensions, mode: *term.mode() }),
             term: Arc::new(Mutex::new(term)),
             parser,
+            osc: OscFilter::new(1024 * 1024),
             event_proxy,
         }
     }
@@ -200,6 +203,8 @@ impl TerminalState {
     ///
     /// This method feeds the bytes through the VTE parser, which will call
     /// the appropriate handler methods on the terminal to update its state.
+    /// OSC commands over 1 MiB between introducer and terminator are ignored
+    /// in full. The limit includes the selector and any separators.
     /// Direct users should also honour [`Self::sync_deadline`] during idle
     /// periods and call [`Self::finish_sync`] at EOF. TerminalView does both.
     ///
@@ -224,7 +229,7 @@ impl TerminalState {
         self.expire_sync(Instant::now());
         let mut term = self.term.lock();
         let mut handler = TerminalHandler { term: &mut term, events: &self.event_proxy };
-        self.parser.advance(&mut handler, bytes);
+        self.osc.feed(bytes, |chunk| self.parser.advance(&mut handler, chunk));
         repair_grid(&mut term);
         self.remember(&term);
     }
@@ -530,6 +535,47 @@ mod tests {
             // Just verify we can get mutable access
             let _grid = term.grid_mut();
         });
+    }
+
+    #[test]
+    fn osc_limits_preserve_whole_commands_at_every_read_boundary() {
+        use crate::TerminalEvent;
+        use alacritty_terminal::index::{Line, Point};
+        use alacritty_terminal::vte::ansi::Rgb;
+
+        // The byte limit includes the OSC selector and separators. The
+        // first three titles are 15, 16 and 17 bytes. Both copies are
+        // valid base64, so decoding alone cannot reject the second one.
+        let input = concat!(
+            "A\x1b]2;1234567890123\x07",
+            "\x1b]2;12345678901234\x1b\\",
+            "\x1b]2;123456789012345\x07",
+            "\x1b]4;1;#123456\x07",
+            "\x1b]52;c;aGk=\x1b\\",
+            "\x1b]52;c;YWJjZGVmZ2hp\x1b\\B",
+        );
+        for split in 0..=input.len() {
+            let (tx, rx) = channel();
+            let mut state = TerminalState::new(8, 2, GpuiEventProxy::new(tx));
+            state.osc = OscFilter::new(16);
+            state.process_bytes(&input.as_bytes()[..split]);
+            state.process_bytes(&input.as_bytes()[split..]);
+            let changes: Vec<_> = rx.try_iter().filter_map(|event| match event {
+                TerminalEvent::Title(text) => Some(("title", text)),
+                TerminalEvent::ClipboardStore(text) => Some(("copy", text)),
+                _ => None,
+            }).collect();
+            assert_eq!(changes, [
+                ("title", "1234567890123".into()),
+                ("title", "12345678901234".into()),
+                ("copy", "hi".into()),
+            ], "split at {split}");
+            state.with_term(|term| {
+                assert_eq!(term.colors()[1], Some(Rgb { r: 0x12, g: 0x34, b: 0x56 }));
+                let text = term.bounds_to_string(Point::new(Line(0), Column(0)), Point::new(Line(0), Column(1)));
+                assert_eq!(text, "AB", "split at {split}");
+            });
+        }
     }
 
     #[test]

@@ -11,6 +11,8 @@ This checkout targets GPUI 0.3.0 and uses Alacritty for terminal emulation.
 It includes a standalone Linux demo and the widget used by gpui-ide's
 Terminal panel.
 
+**Status:** beta. The demo manages its shell, and embedders manage their own child processes and streams.
+
 <img width="1763" alt="Image" src="https://github.com/user-attachments/assets/713ed2b3-e08d-4ff5-8aeb-2d02660ecf7d" />
 
 ## Features
@@ -152,10 +154,16 @@ colours instead.
 
 ## Stream handling
 
-The output queue holds 32 chunks of up to 4 KiB each. Input over the
-1 MiB or 256-message queue limit is rejected with an I/O event. Nonblocking
-streams let the workers stop when the view is dropped. A blocked system
-call on a generic stream needs the host or peer to unblock it.
+The output queue holds 32 chunks of up to 4 KiB each. The parser accepts
+up to 1 MiB per OSC command between the introducer and terminator,
+including the selector, separators and encoded clipboard data. Longer
+commands are discarded in full. An unfinished command still consumes
+subsequent text until its terminator arrives.
+
+Input over the 1 MiB or 256-message queue limit is rejected with an I/O
+event. Nonblocking streams let the workers stop when the view is dropped.
+A blocked system call on a generic stream needs the host or peer to
+unblock it.
 
 ## Window tests
 

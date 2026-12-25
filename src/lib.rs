@@ -314,6 +314,7 @@ mod grid_fuzz;
 pub mod input;
 mod link;
 pub mod mouse;
+mod osc;
 pub mod render;
 mod stream;
 pub mod terminal;

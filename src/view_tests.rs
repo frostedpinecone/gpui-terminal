@@ -289,6 +289,27 @@ fn queries_are_answered_while_the_view_was_never_painted(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_hidden_view_drops_oversized_titles_and_still_answers_queries(cx: &mut TestAppContext) {
+    cx.skip_drawing();
+    let fixture = open(cx);
+    fixture.print("\x1b]2;original\x07A\x1b[?2026h\x1b]2;");
+    fixture.print(&"x".repeat(1024 * 1024));
+    fixture.print("\x1b");
+    fixture.print("\\B\x1b[?2026l\x1b[6n");
+    // Let the foreground reader yield between its 32 KiB batches.
+    wait(cx, "the cursor reply", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(2));
+        !fixture.typed().is_empty()
+    });
+    assert_eq!(fixture.typed(), b"\x1b[1;3R");
+    assert_eq!(fixture.text(cx), "AB");
+    fixture.terminal.read_with(cx, |view, _| {
+        assert!(view.geometry.get().is_none());
+        assert!(view.pending.title.as_deref() == Some("original"), "oversized title was dispatched");
+    });
+}
+
+#[gpui::test]
 fn the_first_frame_sizes_the_grid_to_the_view(cx: &mut TestAppContext) {
     let fixture = open(cx);
     assert_eq!(fixture.terminal.read_with(cx, |view, _| view.config().cols), 80);

@@ -1,0 +1,21 @@
+[
+  {
+    "name": "forward-osc-directly-to-vte",
+    "file": "src/terminal.rs",
+    "old": "        self.osc.feed(bytes, |chunk| self.parser.advance(&mut handler, chunk));",
+    "new": "        self.parser.advance(&mut handler, bytes);",
+    "expect": [
+      "terminal::tests::osc_limits_preserve_whole_commands_at_every_read_boundary",
+      "view::window_tests::a_hidden_view_drops_oversized_titles_and_still_answers_queries"
+    ]
+  },
+  {
+    "name": "keep-buffering-unfinished-osc",
+    "file": "src/osc.rs",
+    "old": "            Payload if tail.len() > self.limit - self.pending.len() => {",
+    "new": "            Payload if false => {",
+    "expect": [
+      "osc::tests::an_unfinished_osc_stops_accumulating_until_its_terminator"
+    ]
+  }
+]
