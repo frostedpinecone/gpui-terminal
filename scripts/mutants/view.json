@@ -38,8 +38,8 @@
   {
     "name": "end-of-output-hides-buffered-text",
     "file": "src/view.rs",
-    "old": "                                view.state.finish_sync();\n                                view.drain_events(cx);\n                                view.input = None;\n",
-    "new": "                                view.drain_events(cx);\n                                view.input = None;\n",
+    "old": "                                view.state.finish_sync();\n                                view.drain_events(cx);\n",
+    "new": "                                view.drain_events(cx);\n",
     "expect": [
       "view::window_tests::the_end_of_output_shows_buffered_text_and_reports_the_exit"
     ]
@@ -65,10 +65,40 @@
   {
     "name": "write-errors-swallowed",
     "file": "src/view.rs",
-    "old": "                            Output::Error(error) => cx.emit(TerminalEvent::IoError(error)),",
-    "new": "                            Output::Error(_) => {}",
+    "old": "                                write_error_reported = true;\n                                cx.emit(TerminalEvent::IoError(error));",
+    "new": "                                write_error_reported = true;\n                                let _ = error;",
     "expect": [
       "view::window_tests::a_failed_write_is_reported_and_later_keys_are_refused"
+    ]
+  },
+  {
+    "name": "end-of-output-cancels-input-silently",
+    "file": "src/view.rs",
+    "old": "                                let pending = view.input.take().is_some_and(|input| input.has_pending());\n                                if pending && !write_error_reported {\n                                    cx.emit(TerminalEvent::IoError(\n                                        \"Terminal output closed with unconfirmed input\".into(),\n                                    ));\n                                }",
+    "new": "                                view.input = None;",
+    "expect": [
+      "exit_reports_incomplete_writes",
+      "exit_reports_a_blocked_write_or_flush_once",
+      "read_failure_does_not_hide_unconfirmed_input"
+    ]
+  },
+  {
+    "name": "write-error-reported-again-at-exit",
+    "file": "src/view.rs",
+    "old": "                                write_error_reported = true;",
+    "new": "                                write_error_reported = false;",
+    "expect": [
+      "exit_reports_a_blocked_write_or_flush_once"
+    ]
+  },
+  {
+    "name": "confirmed-input-reported-at-exit",
+    "file": "src/view.rs",
+    "old": "                                if pending && !write_error_reported {",
+    "new": "                                if !write_error_reported {",
+    "expect": [
+      "view::window_tests::the_end_of_output_shows_buffered_text_and_reports_the_exit",
+      "view::window_tests::written_and_pasted_text_goes_through_the_input_queue"
     ]
   },
   {

@@ -8,7 +8,8 @@ use std::time::Duration;
 
 pub(crate) enum Output {
     Bytes(Vec<u8>),
-    Error(String),
+    ReadError(String),
+    WriteError(String),
     Closed,
 }
 
@@ -22,6 +23,11 @@ pub(crate) struct Input {
 }
 
 impl Input {
+    /// Accepted bytes stay reserved through partial writes and flush retries.
+    pub fn has_pending(&self) -> bool {
+        self.pending.load(Relaxed) != 0
+    }
+
     pub fn send(&self, bytes: Vec<u8>) -> Result<(), &'static str> {
         let size = bytes.len();
         if self.pending.fetch_add(size, Relaxed) + size > MAX_INPUT {
@@ -50,7 +56,7 @@ pub(crate) fn start(
     thread::spawn(move || {
         while let Ok(bytes) = input.recv() {
             let mut rest = bytes.as_slice();
-            loop {
+            let failure = loop {
                 if input.is_disconnected() {
                     return;
                 }
@@ -62,19 +68,21 @@ pub(crate) fn start(
                     writer.write(rest)
                 };
                 match result {
-                    Ok(0) if rest.is_empty() => break,
-                    Ok(0) => {
-                        let _ = errors.send(Output::Error("Terminal stopped accepting input".into()));
-                        return;
-                    }
+                    Ok(0) if rest.is_empty() => break None,
+                    Ok(0) => break Some("Terminal stopped accepting input".into()),
                     Ok(n) => rest = &rest[n..],
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                     Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(RETRY),
-                    Err(e) => {
-                        let _ = errors.send(Output::Error(format!("Terminal write: {e}")));
-                        return;
-                    }
+                    Err(e) => break Some(format!("Terminal write: {e}")),
                 }
+            };
+            if let Some(error) = failure {
+                // Refuse new input even if reporting the failure has to wait
+                // for space in the output queue. Leave pending bytes counted
+                // in case the view receives Closed before the error.
+                drop(input);
+                let _ = errors.send(Output::WriteError(error));
+                return;
             }
             queued.fetch_sub(bytes.len(), Relaxed);
         }
@@ -92,7 +100,7 @@ pub(crate) fn start(
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(RETRY),
                 Err(e) => {
-                    let _ = output.send(Output::Error(format!("Terminal read: {e}")));
+                    let _ = output.send(Output::ReadError(format!("Terminal read: {e}")));
                     break;
                 }
             }
@@ -122,7 +130,7 @@ mod tests {
         loop {
             match output.recv_timeout(Duration::from_secs(2)).unwrap() {
                 Output::Bytes(chunk) => bytes.extend(chunk),
-                Output::Error(error) => panic!("{error}"),
+                Output::ReadError(error) | Output::WriteError(error) => panic!("{error}"),
                 Output::Closed => break,
             }
         }
@@ -297,7 +305,7 @@ mod tests {
         });
         input_zero.send(b"x".to_vec()).unwrap();
         match output_zero.recv_timeout(Duration::from_secs(2)).unwrap() {
-            Output::Error(msg) => assert_eq!(msg, "Terminal stopped accepting input"),
+            Output::WriteError(msg) => assert_eq!(msg, "Terminal stopped accepting input"),
             _ => panic!("expected write-zero error"),
         }
         drop(input_zero);
@@ -309,7 +317,7 @@ mod tests {
         );
         input_err.send(b"x".to_vec()).unwrap();
         match output_err.recv_timeout(Duration::from_secs(2)).unwrap() {
-            Output::Error(msg) => assert!(msg.contains("Terminal write:") && msg.contains("pipe closed"), "{msg}"),
+            Output::WriteError(msg) => assert!(msg.contains("Terminal write:") && msg.contains("pipe closed"), "{msg}"),
             _ => panic!("expected write error"),
         }
         drop(input_err);
@@ -326,7 +334,7 @@ mod tests {
             _ => panic!("expected ok chunk"),
         }
         match output.recv_timeout(Duration::from_secs(2)).unwrap() {
-            Output::Error(msg) => assert!(msg.contains("Terminal read:") && msg.contains("boom"), "{msg}"),
+            Output::ReadError(msg) => assert!(msg.contains("Terminal read:") && msg.contains("boom"), "{msg}"),
             _ => panic!("expected read error"),
         }
         assert!(matches!(output.recv_timeout(Duration::from_secs(2)).unwrap(), Output::Closed));

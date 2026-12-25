@@ -1,5 +1,5 @@
-//! Headless checks of the public view API. Run from the project root with
-//! cargo test --locked --test view_recovery -- --ignored
+//! Headless checks of the public view API. Run the remaining opt-in checks
+//! with `cargo test --locked --test view_recovery -- --ignored`.
 
 use gpui::{AppContext, Entity, TestAppContext};
 use gpui_terminal::{TerminalConfig, TerminalEvent, TerminalScroll, TerminalView};
@@ -109,6 +109,20 @@ fn refused_paste_keeps_the_reading_position(cx: &mut TestAppContext) {
     assert_eq!(after, (1, original));
 }
 
+fn wait_for_exit(
+    cx: &mut TestAppContext,
+    mut next: impl FnMut() -> Option<TerminalEvent>,
+) -> Vec<TerminalEvent> {
+    let mut log = Vec::new();
+    wait(cx, || {
+        while let Some(event) = next() {
+            log.push(event);
+        }
+        log.iter().any(|e| matches!(e, TerminalEvent::Exit))
+    });
+    log
+}
+
 // Write a prefix, then stay nonblocking until the worker releases the stream.
 struct PartialWriter(mpsc::Sender<u8>, bool);
 
@@ -128,7 +142,6 @@ impl Write for PartialWriter {
 }
 
 #[gpui::test]
-#[ignore = "output EOF currently cancels partial input silently"]
 fn exit_reports_incomplete_writes(cx: &mut TestAppContext) {
     let (tx, written) = mpsc::channel();
     let (view, output) = open(cx, PartialWriter(tx, false));
@@ -136,22 +149,113 @@ fn exit_reports_incomplete_writes(cx: &mut TestAppContext) {
     assert!(view.update(cx, |view, cx| view.write_bytes("abc", cx)));
     assert_eq!(written.recv_timeout(Duration::from_secs(2)), Ok(b'a'));
     drop(output);
-    let mut errors = Vec::new();
-    wait(cx, || {
-        while let Ok(event) = events.try_recv() {
-            match event {
-                TerminalEvent::IoError(message) => errors.push(message),
-                TerminalEvent::Exit => return true,
-                _ => {}
-            }
-        }
-        false
-    });
+    let log = wait_for_exit(cx, || events.try_recv().ok());
     assert_eq!(
         written.recv_timeout(Duration::from_secs(2)),
         Err(mpsc::RecvTimeoutError::Disconnected),
     );
-    assert_eq!(errors.len(), 1, "only the first byte was written before Exit");
+    assert!(matches!(log.as_slice(),
+        [TerminalEvent::IoError(error), TerminalEvent::Exit] if error.contains("unconfirmed")
+    ), "only the first byte was written before Exit: {log:?}");
+    cx.run_until_parked();
+    assert!(events.try_recv().is_err(), "unexpected event after Exit");
+}
+
+#[gpui::test]
+fn read_failure_does_not_hide_unconfirmed_input(cx: &mut TestAppContext) {
+    struct FailAfterByte(mpsc::Receiver<u8>);
+    impl Read for FailAfterByte {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            assert_eq!(self.0.recv_timeout(Duration::from_secs(2)), Ok(b'a'));
+            Err(io::Error::other("read failed"))
+        }
+    }
+
+    cx.executor().allow_parking();
+    let (tx, written) = mpsc::channel();
+    let view = cx.new(|cx| {
+        TerminalView::new(PartialWriter(tx, false), FailAfterByte(written), TerminalConfig::default(), cx)
+    });
+    let mut events = cx.events::<TerminalEvent, _>(&view);
+    assert!(view.update(cx, |view, cx| view.write_bytes("abc", cx)));
+    let log = wait_for_exit(cx, || events.try_recv().ok());
+    assert!(matches!(log.as_slice(),
+        [TerminalEvent::IoError(read), TerminalEvent::IoError(write), TerminalEvent::Exit]
+        if read == "Terminal read: read failed" && write.contains("unconfirmed")
+    ), "{log:?}");
+}
+
+// Hold a real worker call open while the headless view handles EOF.
+struct GatedWriter {
+    block_flush: bool,
+    calls: mpsc::Sender<Option<Vec<u8>>>,
+    release: mpsc::Receiver<io::Result<()>>,
+}
+
+impl Write for GatedWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.calls.send(Some(buf.to_vec())).unwrap();
+        if !self.block_flush {
+            self.release.recv_timeout(Duration::from_secs(5)).unwrap()?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.calls.send(None).unwrap();
+        self.release.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+}
+
+#[gpui::test]
+fn exit_reports_a_blocked_write_or_flush_once(cx: &mut TestAppContext) {
+    enum AtEof { Failed, Writing, Flushing }
+
+    let timeout = Duration::from_secs(2);
+    for state in [AtEof::Failed, AtEof::Writing, AtEof::Flushing] {
+        let block_flush = matches!(state, AtEof::Flushing);
+        let fail_first = matches!(state, AtEof::Failed);
+        let (calls, called) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (view, output) = open(cx, GatedWriter { block_flush, calls, release: gate });
+        let mut events = cx.events::<TerminalEvent, _>(&view);
+        assert!(view.update(cx, |view, cx| view.write_bytes("first", cx)));
+        assert_eq!(called.recv_timeout(timeout), Ok(Some(b"first".to_vec())));
+        if block_flush {
+            // All bytes written, only the flush is outstanding.
+            assert_eq!(called.recv_timeout(timeout), Ok(None));
+        } else {
+            assert!(view.update(cx, |view, cx| view.write_bytes("queued", cx)));
+        }
+
+        let fail = || release.send(Err(io::Error::other("write failed"))).unwrap();
+        if fail_first {
+            fail();
+            // The writer's error is queued before the reader announces EOF.
+            assert_eq!(called.recv_timeout(timeout), Err(mpsc::RecvTimeoutError::Disconnected));
+        }
+        drop(output);
+        let log = wait_for_exit(cx, || events.try_recv().ok());
+        if !fail_first {
+            // Exit must arrive before we unblock the write or flush.
+            if block_flush {
+                release.send(Ok(())).unwrap();
+            } else {
+                fail();
+            }
+            assert_eq!(called.recv_timeout(timeout), Err(mpsc::RecvTimeoutError::Disconnected));
+        }
+        cx.run_until_parked();
+        assert!(events.try_recv().is_err(), "unexpected event after Exit");
+        let [TerminalEvent::IoError(error), TerminalEvent::Exit] = log.as_slice() else {
+            panic!("expected one error before Exit, got {log:?}");
+        };
+        if fail_first {
+            assert_eq!(error, "Terminal write: write failed");
+        } else {
+            assert!(error.contains("unconfirmed"), "{error}");
+        }
+    }
 }
 
 // Positive control for hosts considering portable-pty's take_writer().

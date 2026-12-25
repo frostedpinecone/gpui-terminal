@@ -69,10 +69,13 @@ pub enum TerminalEvent {
     /// A protocol reply or query for the view to handle.
     Request(Event),
 
-    /// A stream operation failed or the input queue filled up.
+    /// A stream operation failed, input was refused, or output closed with
+    /// unconfirmed input. A partial write may already have reached the peer.
     IoError(String),
 
-    /// The output stream closed. Hosts should also reap their child process.
+    /// The view reached EOF or a read error. It reports any unconfirmed
+    /// input via [`Self::IoError`] before this event, even without a render.
+    /// Hosts should also reap their child process.
     Exit,
 }
 

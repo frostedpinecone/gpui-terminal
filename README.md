@@ -175,10 +175,15 @@ subsequent text until its terminator arrives.
 
 Input allows 256 waiting messages and 1 MiB total, including the message
 being written until it is flushed. `write_bytes` and `paste_text` return
-`true` when queued. Output closure can cancel a partially written message
-without a further error. A full queue returns `false` and emits
-`TerminalEvent::IoError`. Calls after output closure return `false`.
+`true` when queued. A full queue or a failed writer returns `false` and
+emits `TerminalEvent::IoError`. Calls after `Exit` return `false` silently.
 Even refused input clears the selection and scrolls to the bottom.
+
+If output closes with input still queued, partially written or awaiting
+flush, the view emits one `IoError` for that input before `Exit`. An
+earlier write error counts as that report. A read error is separate.
+The view cancels remaining input without waiting for a blocked writer.
+Some bytes may have reached the program, so retrying can duplicate input.
 
 Nonblocking streams let the workers stop when the view is dropped.
 They retry `WouldBlock` after 8 ms. A blocked system call on a generic
@@ -200,11 +205,18 @@ changes. Run only these tests.
 cargo test --locked --lib window_tests
 ```
 
-Run the [recovery checks](tests/view_recovery.rs) separately. Five
-assertions currently fail on Reset, Clear, erase above the cursor,
-refused paste and partial writes at EOF. On Linux x86-64 an additional
-control observes the writer's drop behavior on a fresh PTY without
-starting a shell. These checks use no display or desktop clipboard.
+The default [recovery checks](tests/view_recovery.rs) cover partial
+writes, blocked writes and flushes, and errors racing output closure.
+Run just these checks without a display or desktop clipboard.
+
+```sh
+cargo test --locked --test view_recovery
+```
+
+Run the opt-in checks separately. Four assertions currently fail on
+Reset, Clear, erase above the cursor and refused paste. On Linux x86-64
+an additional control observes the writer's drop behavior on a fresh
+PTY without starting a shell.
 
 ```sh
 cargo test --locked --test view_recovery -- --ignored

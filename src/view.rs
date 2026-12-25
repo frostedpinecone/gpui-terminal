@@ -356,10 +356,12 @@ pub type TitleCallback = Box<dyn Fn(&mut Window, &mut Context<TerminalView>, &st
 /// ```
 pub type ClipboardStoreCallback = Box<dyn Fn(&mut Window, &mut Context<TerminalView>, &str)>;
 
-/// Callback for terminal exit events.
+/// Window callback for output stream closure.
 ///
-/// This callback is invoked when the terminal process exits (e.g., shell exits,
-/// process terminates). This is detected when the PTY reader reaches EOF.
+/// Runs on the first render after EOF or a read error. A hidden view might
+/// never render again. Subscribe to [`TerminalEvent::IoError`] and
+/// [`TerminalEvent::Exit`] to handle errors and closure even while hidden.
+/// The host must wait for the child separately to learn its exit status.
 ///
 /// # Arguments
 ///
@@ -420,7 +422,7 @@ pub type ExitCallback = Box<dyn Fn(&mut Window, &mut Context<TerminalView>)>;
 /// Configure behavior through builder methods:
 ///
 /// - [`with_resize_callback`](Self::with_resize_callback) - PTY size changes
-/// - [`with_exit_callback`](Self::with_exit_callback) - Process exit
+/// - [`with_exit_callback`](Self::with_exit_callback) - Output stream closure
 /// - [`with_key_handler`](Self::with_key_handler) - Key event interception
 /// - [`with_bell_callback`](Self::with_bell_callback) - Terminal bell
 /// - [`with_title_callback`](Self::with_title_callback) - Title changes
@@ -564,6 +566,7 @@ impl TerminalView {
         let (input, output) = stream::start(stdin_writer, stdout_reader);
         let reader_task = cx.spawn(async move |this, cx| {
             let mut deadline: Option<Instant> = None;
+            let mut write_error_reported = false;
             loop {
                 // Only arm a timer while VTE buffers a synchronized update.
                 // This task also runs when the host hides the terminal.
@@ -589,11 +592,22 @@ impl TerminalView {
                                 view.state.process_bytes(&bytes);
                                 view.drain_events(cx);
                             }
-                            Output::Error(error) => cx.emit(TerminalEvent::IoError(error)),
+                            Output::ReadError(error) => cx.emit(TerminalEvent::IoError(error)),
+                            Output::WriteError(error) => {
+                                write_error_reported = true;
+                                cx.emit(TerminalEvent::IoError(error));
+                            }
                             Output::Closed => {
                                 view.state.finish_sync();
                                 view.drain_events(cx);
-                                view.input = None;
+                                // The writer may still be blocked or its error queued
+                                // behind Closed. Never wait for it on the UI thread.
+                                let pending = view.input.take().is_some_and(|input| input.has_pending());
+                                if pending && !write_error_reported {
+                                    cx.emit(TerminalEvent::IoError(
+                                        "Terminal output closed with unconfirmed input".into(),
+                                    ));
+                                }
                                 view.pending.exit = true;
                                 cx.emit(TerminalEvent::Exit);
                                 break;
@@ -758,14 +772,14 @@ impl TerminalView {
         self
     }
 
-    /// Set a callback to be invoked when the terminal process exits.
+    /// Set an [`ExitCallback`] for the first render after output closes.
     ///
     /// The callback receives a mutable reference to the window and context,
     /// allowing you to close the terminal view or show an exit message.
     ///
     /// # Arguments
     ///
-    /// * `callback` - A function that will be called when the process exits
+    /// * `callback` - A function that receives the window and view context
     ///
     /// # Example
     ///
@@ -1187,9 +1201,14 @@ impl TerminalView {
     ///
     /// The bytes go through the same bounded queue as the keyboard, in order
     /// with it. Like typing, this clears the selection and returns the view
-    /// to the live screen. Returns `false` when the bytes were not queued:
-    /// after the output ended, or with a [`TerminalEvent::IoError`] when the
-    /// queue is full.
+    /// to the live screen. A full or disconnected queue returns `false` and
+    /// emits [`TerminalEvent::IoError`]. After [`TerminalEvent::Exit`] calls
+    /// return `false` silently.
+    ///
+    /// `true` means the queue accepted the bytes. The writer can still fail.
+    /// If output closes before all input is flushed, the view reports the
+    /// write failure or unconfirmed input once before [`TerminalEvent::Exit`].
+    /// Some bytes may already have reached the program. Avoid blind retries.
     pub fn write_bytes(&mut self, bytes: impl Into<Vec<u8>>, cx: &mut Context<Self>) -> bool {
         self.state.with_term_mut(|term| {
             term.selection = None;

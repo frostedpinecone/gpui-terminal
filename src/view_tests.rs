@@ -550,14 +550,18 @@ fn written_and_pasted_text_goes_through_the_input_queue(cx: &mut TestAppContext)
     assert!(!queued);
     assert_eq!(*fixture.events.borrow(), ["error: Terminal input exceeds the 1 MiB queue limit"]);
 
-    // After the output ended, nothing is queued and nothing more is reported.
+    // Seeing the bytes in write() alone does not confirm flush().
+    wait(cx, "input to flush", |cx| {
+        fixture.terminal.read_with(cx, |view, _| !view.input.as_ref().unwrap().has_pending())
+    });
     fixture.print = None;
-    wait(cx, "the exit event", |_| fixture.events.borrow().len() == 2);
+    wait(cx, "the exit event", |_| fixture.events.borrow().iter().any(|e| e == "exit"));
+    // After the output ended, nothing is queued and nothing more is reported.
     assert!(!fixture.terminal.update(cx, |view, cx| view.write_bytes("q", cx)));
     assert!(!fixture.terminal.update(cx, |view, cx| view.paste_text("q", cx)));
     cx.run_until_parked();
     assert_eq!(fixture.typed(), typed);
-    assert_eq!(fixture.events.borrow().len(), 2);
+    assert_eq!(*fixture.events.borrow(), ["error: Terminal input exceeds the 1 MiB queue limit", "exit"]);
 }
 
 #[gpui::test]
