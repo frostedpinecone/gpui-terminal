@@ -92,9 +92,14 @@ program tracks the mouse.
 On the primary screen with default scroll margins, `clear` drops history
 and moves the cursor's line to the top. Custom margins can cause it to
 lose the prompt. On the alternate screen it only clears the selection.
-`reset` clears both screens, restores the primary screen and turns off
-mouse reporting. An unfinished escape sequence and program color
-overrides can survive Reset. The host owns the PTY's line settings.
+
+`reset` clears both screens and history, returns to the primary screen,
+and restores the configured colors and default terminal modes. It drops
+partial escape sequences, unfinished synchronized output and fractional
+wheel movement. The host receives an empty title even while hidden. The
+next render delivers the latest title to the window callback. Reset
+keeps the grid size and host settings, leaves the PTY's line settings
+to the host and never reopens a closed stream.
 
 While a program such as Vim or tmux tracks the mouse, it receives the
 mouse. Holding Shift on the press keeps it for the view and the host: a
@@ -205,16 +210,17 @@ changes. Run only these tests.
 cargo test --locked --lib window_tests
 ```
 
-The default [recovery checks](tests/view_recovery.rs) cover partial
-writes, blocked writes and flushes, and errors racing output closure.
+The default [recovery checks](tests/view_recovery.rs) cover Reset during
+an interrupted escape sequence, partial writes, blocked writes and
+flushes, and errors racing output closure.
 Run just these checks without a display or desktop clipboard.
 
 ```sh
 cargo test --locked --test view_recovery
 ```
 
-Run the opt-in checks separately. Four assertions currently fail on
-Reset, Clear, erase above the cursor and refused paste. On Linux x86-64
+Run the opt-in checks separately. Three assertions currently fail on
+Clear, erase above the cursor and refused paste. On Linux x86-64
 an additional control observes the writer's drop behavior on a fresh
 PTY without starting a shell.
 

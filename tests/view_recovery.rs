@@ -59,15 +59,16 @@ fn screen(
 }
 
 #[gpui::test]
-#[ignore = "reset currently retains an unfinished title sequence"]
 fn reset_restores_plain_text_parsing(cx: &mut TestAppContext) {
-    let (view, output) = open(cx, io::sink());
-    let before = screen(cx, &view, &output, "old\x07\x1b]2;partial");
-    assert_eq!(before.as_deref(), Some("old"));
-    view.update(cx, |view, cx| view.reset(cx));
-    // The title terminator lets even an unreset parser display the final word.
-    let after = screen(cx, &view, &output, "fresh\x07\x1b[0m end\x07");
-    assert_eq!(after.as_deref(), Some("fresh end"));
+    // Without a reset the unfinished CSI consumes 'f' and the title eats
+    // everything up to BEL. The second word is visible in either case.
+    for interrupted in ["old\x07\x1b[1;", "old\x07\x1b]2;partial"] {
+        let (view, output) = open(cx, io::sink());
+        assert_eq!(screen(cx, &view, &output, interrupted).as_deref(), Some("old"));
+        view.update(cx, |view, cx| view.reset(cx));
+        let after = screen(cx, &view, &output, "fresh\x07\x1b[0m end\x07");
+        assert_eq!(after.as_deref(), Some("fresh end"), "after {interrupted:?}");
+    }
 }
 
 #[gpui::test]

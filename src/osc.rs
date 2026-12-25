@@ -21,6 +21,10 @@ impl OscFilter {
         Self { state: State::Text, pending: Vec::new(), limit }
     }
 
+    pub fn reset(&mut self) {
+        *self = Self::new(self.limit);
+    }
+
     pub fn feed(&mut self, bytes: &[u8], mut forward: impl FnMut(&[u8])) {
         use State::*;
 

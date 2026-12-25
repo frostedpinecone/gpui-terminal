@@ -311,8 +311,8 @@ pub type BellCallback = Box<dyn Fn(&mut Window, &mut Context<TerminalView>)>;
 
 /// Callback for terminal title changes.
 ///
-/// This callback is invoked when the terminal title changes via escape sequences
-/// (OSC 0, OSC 2), allowing you to update the window or tab title.
+/// The next render delivers the latest title from OSC 0 or OSC 2.
+/// [`TerminalView::reset`] replaces a pending title with an empty string.
 ///
 /// # Arguments
 ///
@@ -1288,16 +1288,18 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// Return the terminal to its initial state: both screens and the
-    /// scrollback empty, and every mode the program set back to its default.
+    /// Clear both screens and scrollback, restore program modes and colors
+    /// to their defaults, and emit [`TerminalEvent::Title`] with an empty title.
+    /// Discard unfinished escape sequences and buffered synchronized output.
+    /// The grid size, host configuration and stream connections stay as they are.
     ///
     /// Use it after a program ended without restoring the terminal, leaving
     /// mouse reporting, the alternate screen or a hidden cursor behind. The
     /// PTY's own line settings are the host's to restore.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
-        self.state.finish_sync();
-        self.state.with_term_mut(Handler::reset_state);
+        self.state.reset();
         self.mouse_reports = mouse::MouseReports::default();
+        self.scroll_remainder = 0.;
         self.selecting = false;
         self.edge_scroll = None;
         self.link_press = None;

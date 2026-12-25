@@ -57,7 +57,7 @@ pub enum TerminalEvent {
     /// The terminal bell was triggered (visual or audible alert).
     Bell,
 
-    /// The terminal title has changed.
+    /// The terminal title has changed. Use the host's default title for an empty string.
     Title(String),
 
     /// The terminal wants to store data to the clipboard.

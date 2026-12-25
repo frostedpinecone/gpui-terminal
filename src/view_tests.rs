@@ -639,6 +639,104 @@ fn clear_keeps_the_cursor_line_and_reset_starts_over(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn reset_restores_the_configured_palette_on_the_same_grid(cx: &mut TestAppContext) {
+    cx.skip_drawing();
+    let fixture = open(cx);
+    let shared = fixture.terminal.update(cx, |view, cx| {
+        let mut config = view.config().clone();
+        config.scrollback = 2;
+        config.colors = crate::ColorPalette::builder().foreground(1, 2, 3).green(4, 5, 6).build();
+        view.update_config(config, cx);
+        view.resize(13, 3);
+        view.state.term_arc()
+    });
+    fixture.print("\x1b]10;#112233\x07\x1b]4;2;#abcdef\x07\x1b]10;?\x07\x1b]4;2;?\x07");
+    let before = "\x1b]10;rgb:1111/2222/3333\x07\x1b]4;2;rgb:abab/cdcd/efef\x07";
+    fixture.wait_for_typed(cx, before.as_bytes());
+    fixture.terminal.update(cx, |view, cx| {
+        view.reset(cx);
+        assert!(Arc::ptr_eq(&shared, &view.state.term_arc()));
+        assert_eq!(view.dimensions(), (13, 3));
+    });
+    fixture.print("\x1b]10;?\x07\x1b]4;2;?\x071\r\n2\r\n3\r\n4\r\n5\r\n6\x1b[6n");
+    let after = "\x1b]10;rgb:0101/0202/0303\x07\x1b]4;2;rgb:0404/0505/0606\x07\x1b[3;2R";
+    wait(cx, "the final cursor reply", |_| fixture.typed().ends_with(b"\x1b[3;2R"));
+    assert_eq!(String::from_utf8(fixture.typed()).unwrap(), format!("{before}{after}"));
+    assert_eq!(shared.lock().grid().history_size(), 2);
+}
+
+#[gpui::test]
+fn reset_replaces_an_unpainted_title_after_eof(cx: &mut TestAppContext) {
+    // Keep the entity out of the window until after reset. A window that
+    // already contains it can redraw automatically on a reader notification.
+    cx.executor().allow_parking();
+    let (print, printed) = mpsc::channel();
+    let titles = Rc::new(RefCell::new(Vec::new()));
+    let exits = Rc::new(Cell::new(0));
+    let (log, count) = (titles.clone(), exits.clone());
+    let terminal = cx.new(|cx| {
+        TerminalView::new(io::sink(), Printed(printed, Vec::new()), TerminalConfig::default(), cx)
+            .with_title_callback(move |_, _, title| log.borrow_mut().push(title.to_owned()))
+            .with_exit_callback(move |_, _| count.set(count.get() + 1))
+    });
+    let mut events = cx.events::<TerminalEvent, _>(&terminal);
+    print.send(b"\x1b]2;old title\x07old text".to_vec()).unwrap();
+    drop(print);
+    wait(cx, "output closure", |cx| terminal.read_with(cx, |view, _| view.pending.exit));
+    assert!(matches!(events.try_recv(), Ok(TerminalEvent::Title(t)) if t == "old title"));
+    assert!(matches!(events.try_recv(), Ok(TerminalEvent::Exit)));
+    assert!(terminal.read_with(cx, |view, _| view.pending.title.as_deref() == Some("old title")));
+
+    terminal.update(cx, |view, cx| view.reset(cx));
+    cx.run_until_parked();
+    assert!(matches!(events.try_recv(), Ok(TerminalEvent::Title(t)) if t.is_empty()));
+    assert!(!terminal.update(cx, |view, cx| view.write_bytes("x", cx)));
+    assert!(titles.borrow().is_empty());
+    let window = cx.add_empty_window();
+    for _ in 0..2 {
+        window.draw(Point::default(), gpui::size(px(420.), px(225.)), |_, _| {
+            div().size_full().child(terminal.clone())
+        });
+    }
+    assert_eq!(*titles.borrow(), [""]);
+    assert_eq!(exits.get(), 1);
+    assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
+fn reset_discards_an_unfinished_synchronized_update(cx: &mut TestAppContext) {
+    cx.skip_drawing();
+    let fixture = open(cx);
+    let deadline = |cx: &mut TestAppContext| fixture.terminal.read_with(cx, |view, _| view.state.sync_deadline());
+    fixture.print("A\x1b[?2026hB\x1b[6n");
+    wait(cx, "the update to begin", |cx| deadline(cx).is_some());
+    assert_eq!(fixture.text(cx), "A");
+    fixture.terminal.update(cx, |view, cx| view.reset(cx));
+    assert!(deadline(cx).is_none());
+    assert_eq!(fixture.text(cx), "");
+    fixture.print("new\x1b[6n");
+    // The reply to the new query must be the first one sent.
+    wait(cx, "the new cursor reply", |_| fixture.typed().ends_with(b"\x1b[1;4R"));
+    assert_eq!(fixture.typed(), b"\x1b[1;4R");
+    assert_eq!(fixture.text(cx), "new");
+}
+
+#[gpui::test]
+fn reset_clears_fractional_wheel_motion(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    fixture.frame(cx);
+    fixture.wheel(cx, 0.75);
+    assert!(fixture.terminal.read_with(cx, |view, _| view.scroll_remainder > 0.5));
+    fixture.terminal.update(cx, |view, cx| view.reset(cx));
+    fixture.print(&"line\r\n".repeat(fixture.state(cx).rows + 2));
+    wait(cx, "fresh history", |cx| fixture.state(cx).history >= 2);
+    fixture.wheel(cx, 0.5);
+    assert_eq!(fixture.state(cx).offset, 0);
+    fixture.wheel(cx, 0.75);
+    assert_eq!(fixture.state(cx).offset, 1);
+}
+
+#[gpui::test]
 fn the_host_can_scroll_through_the_history(cx: &mut TestAppContext) {
     let fixture = open(cx);
     fixture.frame(cx);

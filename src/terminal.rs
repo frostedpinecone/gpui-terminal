@@ -50,8 +50,8 @@ use crate::osc::OscFilter;
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::Column;
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::term::{Config, Term, TermMode, color};
+use alacritty_terminal::vte::ansi::{Handler, Processor};
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Instant;
@@ -256,6 +256,23 @@ impl TerminalState {
         self.parser.stop_sync(&mut handler);
         repair_grid(&mut term);
         self.remember(&term);
+    }
+
+    /// Abandon partial sequences and synchronized output without executing
+    /// buffered commands. Reset in place so the canvas keeps the same grid
+    /// handle, dimensions, host options and event proxy.
+    pub(crate) fn reset(&mut self) {
+        self.parser = Processor::new();
+        self.osc.reset();
+        self.with_term_mut(|term| {
+            term.reset_state();
+            // Alacritty 0.25 keeps palette overrides and clears its title
+            // without notifying listeners. Restore both explicitly.
+            for index in 0..color::COUNT {
+                term.reset_color(index);
+            }
+            term.set_title(None);
+        });
     }
 
     /// Resize the terminal to new dimensions.

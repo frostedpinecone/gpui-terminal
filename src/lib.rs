@@ -224,7 +224,7 @@
 //! ### Other Callbacks
 //!
 //! - **Bell**: `with_bell_callback` - Terminal bell (BEL character)
-//! - **Title**: `with_title_callback` - Window title changes (OSC 0/2)
+//! - **Title**: `with_title_callback` - Latest OSC 0/2 title on render, empty after [`TerminalView::reset`]
 //! - **Clipboard**: `with_clipboard_store_callback` - Clipboard write requests (OSC 52)
 //! - **Links**: `with_link_matcher` - Ctrl+click formats of the host's own
 //!

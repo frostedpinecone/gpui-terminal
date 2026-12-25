@@ -118,12 +118,34 @@
   },
   {
     "name": "reset-keeps-what-the-program-set",
-    "file": "src/view.rs",
-    "old": "        self.state.with_term_mut(Handler::reset_state);\n",
+    "file": "src/terminal.rs",
+    "old": "            term.reset_state();\n",
     "new": "",
     "expect": [
       "view::window_tests::clear_keeps_the_cursor_line_and_reset_starts_over",
+      "view::window_tests::reset_discards_an_unfinished_synchronized_update",
       "view::window_tests::the_host_can_select_copy_and_clear_the_selection"
+    ]
+  },
+  {
+    "name": "reset-only-clears-alacritty",
+    "file": "src/view.rs",
+    "old": "        self.state.reset();\n        self.mouse_reports = mouse::MouseReports::default();\n        self.scroll_remainder = 0.;\n",
+    "new": "        self.state.finish_sync();\n        self.state.with_term_mut(Handler::reset_state);\n        self.mouse_reports = mouse::MouseReports::default();\n",
+    "expect": [
+      "view::window_tests::reset_restores_the_configured_palette_on_the_same_grid",
+      "view::window_tests::reset_replaces_an_unpainted_title_after_eof",
+      "view::window_tests::reset_discards_an_unfinished_synchronized_update",
+      "view::window_tests::reset_clears_fractional_wheel_motion"
+    ]
+  },
+  {
+    "name": "reset-keeps-a-partial-osc",
+    "file": "src/terminal.rs",
+    "old": "        self.osc.reset();\n",
+    "new": "",
+    "expect": [
+      "reset_restores_plain_text_parsing"
     ]
   },
   {
