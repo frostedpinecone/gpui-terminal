@@ -1,0 +1,29 @@
+[
+  {
+    "name": "unix-writer-submits-the-draft-on-drop",
+    "file": "src/session.rs",
+    "old": "            Box::new(writer)\n",
+    "new": "            master.take_writer()?\n",
+    "expect": [
+      "session::tests::closing_the_view_leaves_the_draft_pending"
+    ]
+  },
+  {
+    "name": "drop-child-handle-on-window-close",
+    "file": "src/session.rs",
+    "old": "            stop(&mut *child)\n",
+    "new": "            Ok(())\n",
+    "expect": [
+      "session::tests::closing_the_demo_or_failing_to_open_reaps_the_child"
+    ]
+  },
+  {
+    "name": "leave-exited-child-unreaped-until-shutdown",
+    "file": "src/session.rs",
+    "old": "                if child.try_wait()?.is_some() {\n",
+    "new": "                if false {\n",
+    "expect": [
+      "session::tests::a_natural_exit_is_reaped_while_the_app_is_still_open"
+    ]
+  }
+]

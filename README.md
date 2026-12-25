@@ -60,10 +60,20 @@ let terminal = cx.new(|cx| {
 });
 ```
 
-The [standalone demo](src/main.rs) quits on stream closure. A multi-view
-host should retain and reap its child separately. Subscribe to
-`TerminalEvent::Exit` and `TerminalEvent::IoError` on the view for events
-while hidden. Callbacks that take a window run on the next render.
+The [standalone demo](src/main.rs) quits on `TerminalEvent::Exit` or
+window close. It reports stream errors on standard error. Its
+[session](src/session.rs) stops and reaps the shell on shutdown, including
+if opening the window fails.
+
+`TerminalEvent::Exit` means the output stream ended, including after a
+read error. An embedding host must track and reap its child separately.
+Subscribe to `TerminalEvent` for errors and events while the view is hidden.
+Callbacks that take a window run on the next render.
+
+On Unix, `portable-pty` 0.9.0's `take_writer()` can send a newline and
+EOF on drop, submitting a draft to a still-running shell. The demo
+duplicates the master descriptor instead. Its writer only closes on
+drop and both streams are nonblocking.
 
 A host's menus, toolbars and key bindings can drive the view. `write_bytes`
 and `paste_text` send input through the same bounded queue as the keyboard.
@@ -159,6 +169,24 @@ cargo test --locked --lib window_tests
 ```
 
 ## Demo check
+
+On Linux, run the [session tests](src/session_tests.rs) with a disposable
+PTY, `/bin/sh`, `/proc` and GPUI test windows. They also run by default.
+
+```sh
+cargo test --locked --bin gpui-terminal
+```
+
+Check the [built demo's lifecycle](scripts/check-demo-session.py) on
+private X11 displays. This covers natural exit, closing the window with
+a child that ignores hangup and a missing shell. It requires Python 3
+with python-xlib, Xvfb, `xvfb-run` with `-d` support, xauth, xdotool and
+timeout.
+
+```sh
+cargo build --locked --bin gpui-terminal && \
+python3 -B scripts/check-demo-session.py target/debug/gpui-terminal
+```
 
 Run the two program outputs that once crashed the widget in the standalone
 demo on a private X11 display. The [check](scripts/demo-live-check.sh)

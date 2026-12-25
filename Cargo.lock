@@ -2082,6 +2082,7 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "arboard",
+ "filedescriptor",
  "flume",
  "gpui",
  "gpui_platform",

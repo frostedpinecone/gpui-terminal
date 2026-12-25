@@ -21,6 +21,10 @@ url = "2"
 version = "3"
 features = ["wayland-data-control"]
 
+[target.'cfg(unix)'.dependencies]
+# The demo needs a PTY writer that only closes its descriptor on drop.
+filedescriptor = "0.8"
+
 [dev-dependencies]
 # Window tests run the view in GPUI's headless test platform.
 gpui = { version = "=0.3.0", features = ["test-support"] }

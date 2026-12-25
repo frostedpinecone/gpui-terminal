@@ -22,78 +22,33 @@
 //!
 //! ## Quick Start
 //!
-//! The terminal view accepts I/O streams rather than spawning processes directly.
-//! This gives you full control over the PTY lifecycle. Here's a complete example
-//! using [portable-pty](https://docs.rs/portable-pty):
+//! The host owns the PTY and child. Pass the streams to the widget inside
+//! a GPUI window, keeping a resize handle and the child outside the widget.
 //!
-//! ```ignore
-//! use gpui::{AppContext, Edges, px};
-//! use gpui_terminal::{ColorPalette, TerminalConfig, TerminalView};
-//! use portable_pty::{native_pty_system, CommandBuilder, PtySize};
-//! use std::sync::Arc;
+//! ```no_run
+//! use gpui::{App, AppContext, Entity};
+//! use gpui_terminal::{TerminalConfig, TerminalView};
+//! use std::io::{Read, Write};
 //!
-//! fn main() {
-//!     let app = gpui_platform::application();
-//!     app.run(|cx| {
-//!         // 1. Create PTY with initial dimensions
-//!         let pty_system = native_pty_system();
-//!         let pair = pty_system.openpty(PtySize {
-//!             rows: 24,
-//!             cols: 80,
-//!             pixel_width: 0,
-//!             pixel_height: 0,
-//!         }).expect("Failed to open PTY");
-//!
-//!         // 2. Spawn shell in the PTY
-//!         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-//!         let mut cmd = CommandBuilder::new(&shell);
-//!         cmd.env("TERM", "xterm-256color");
-//!         cmd.env("COLORTERM", "truecolor");
-//!         let _child = pair.slave.spawn_command(cmd).expect("Failed to spawn shell");
-//!
-//!         // 3. Get I/O handles from the PTY master
-//!         let writer = pair.master.take_writer().expect("Failed to get writer");
-//!         let reader = pair.master.try_clone_reader().expect("Failed to get reader");
-//!         let pty_master = Arc::new(parking_lot::Mutex::new(pair.master));
-//!
-//!         // 4. Create terminal configuration
-//!         let config = TerminalConfig {
-//!             font_family: "monospace".into(),
-//!             font_size: px(14.0),
-//!             cols: 80,
-//!             rows: 24,
-//!             scrollback: 10000,
-//!             line_height_multiplier: 1.0,
-//!             padding: Edges::all(px(8.0)),
-//!             colors: ColorPalette::default(),
-//!         };
-//!
-//!         // 5. Create resize callback to sync PTY dimensions
-//!         let pty_for_resize = pty_master.clone();
-//!         let resize_callback = move |cols: usize, rows: usize| {
-//!             let _ = pty_for_resize.lock().resize(PtySize {
-//!                 cols: cols as u16,
-//!                 rows: rows as u16,
-//!                 pixel_width: 0,
-//!                 pixel_height: 0,
-//!             });
-//!         };
-//!
-//!         // 6. Open window with terminal
-//!         cx.spawn(async move |cx| {
-//!             cx.open_window(Default::default(), |window, cx| {
-//!                 let terminal = cx.new(|cx| {
-//!                     TerminalView::new(writer, reader, config, cx)
-//!                         .with_resize_callback(resize_callback)
-//!                         .with_exit_callback(|_, cx| cx.quit())
-//!                 });
-//!                 terminal.read(cx).focus_handle().clone().focus(window, cx);
-//!                 terminal
-//!             }).await
-//!         }).detach();
-//!     });
+//! fn terminal(
+//!     cx: &mut App,
+//!     writer: impl Write + Send + 'static,
+//!     reader: impl Read + Send + 'static,
+//!     resize: impl Fn(usize, usize) + Send + Sync + 'static,
+//! ) -> Entity<TerminalView> {
+//!     cx.new(|cx| {
+//!         TerminalView::new(writer, reader, TerminalConfig::default(), cx)
+//!             .with_resize_callback(resize)
+//!     })
 //! }
 //! ```
+//!
+//! Subscribe to [`TerminalEvent::Exit`] for output closure. Reap the child
+//! independently, including on window failure and early close. Prefer
+//! nonblocking streams so both workers can stop if the peer stays open.
+//! On Unix, `portable-pty` 0.9.0's `take_writer` may send a newline and EOF
+//! when dropped. The demo in `src/session.rs` duplicates the master descriptor
+//! for writing so dropping the view never submits an unfinished line.
 //!
 //! ## Architecture
 //!
