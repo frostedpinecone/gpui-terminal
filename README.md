@@ -1,4 +1,5 @@
 # gpui-terminal
+*Last updated: 2026-12-25*
 
 > [!NOTE]
 > This fork is vibecoded. I direct an AI agent to implement changes,
@@ -10,6 +11,8 @@
 This checkout targets GPUI 0.3.0 and uses Alacritty for terminal emulation.
 It includes a standalone Linux demo and the widget used by gpui-ide's
 Terminal panel.
+
+**Keywords/tags:** Rust, GPUI, Linux, terminal emulation, PTY, Alacritty
 
 **Status:** beta. The demo manages its shell, and embedders manage their own child processes and streams.
 
@@ -70,7 +73,9 @@ if opening the window fails.
 `TerminalEvent::Exit` means the output stream ended, including after a
 read error. An embedding host must track and reap its child separately.
 Subscribe to `TerminalEvent` for errors and events while the view is hidden.
-Callbacks that take a window run on the next render.
+Bell, title, clipboard and exit callbacks run on the next render.
+Multiple bells coalesce. The view retains only the latest title and
+clipboard request for the callbacks.
 
 On Unix, `portable-pty` 0.9.0's `take_writer()` can send a newline and
 EOF on drop, submitting a draft to a still-running shell. The demo
@@ -80,12 +85,16 @@ drop and both streams are nonblocking.
 A host's menus, toolbars and key bindings can drive the view. `write_bytes`
 and `paste_text` send input through the same bounded queue as the keyboard.
 `selected_text`, `copy_selection`, `select_all` and `clear_selection` work
-on the selection. `clear` drops the scrollback and everything above the
-cursor's line, so a shell's prompt stays. `reset` returns the terminal to
-its initial state after a program left mouse reporting or the alternate
-screen behind. `scroll_display` and `scroll_state` move through the
-history. Right and middle clicks reach the host, for a context menu,
-unless the program tracks the mouse.
+on the selection. `scroll_display` and `scroll_state` control and report
+the history position. Right and middle clicks reach the host unless the
+program tracks the mouse.
+
+On the primary screen with default scroll margins, `clear` drops history
+and moves the cursor's line to the top. Custom margins can cause it to
+lose the prompt. On the alternate screen it only clears the selection.
+`reset` clears both screens, restores the primary screen and turns off
+mouse reporting. An unfinished escape sequence and program color
+overrides can survive Reset. The host owns the PTY's line settings.
 
 While a program such as Vim or tmux tracks the mouse, it receives the
 mouse. Holding Shift on the press keeps it for the view and the host: a
@@ -98,7 +107,8 @@ the view scrolls through the history, faster the further the pointer is.
 
 Subscribe to [`TerminalLink`](src/link.rs) on the view to handle Ctrl+click.
 The widget reads the visible text across soft wraps. It ignores OSC 8
-hyperlink destinations and rejects tokens containing concealed characters.
+hyperlink destinations. The built-in matcher rejects tokens containing
+concealed characters. A custom matcher receives spaces in their place.
 Programs that request mouse reporting keep their own Ctrl+click behavior.
 
 The host decides which destinations to open. Resolve file paths against a
@@ -116,6 +126,9 @@ The view does not accept text from input methods such as IBus or Fcitx.
 ## Configuration
 
 Set the initial dimensions, history limit, font and colours together.
+Use finite, positive font sizes and line-height multipliers. Keep room
+for at least two columns and one row after padding to avoid reflowing
+history to the minimum grid size.
 Name a monospace font that is installed. On Linux, GPUI 0.3.0 draws the
 generic name `monospace`, which is also the default, and missing fonts
 with a proportional font.
@@ -160,10 +173,21 @@ including the selector, separators and encoded clipboard data. Longer
 commands are discarded in full. An unfinished command still consumes
 subsequent text until its terminator arrives.
 
-Input over the 1 MiB or 256-message queue limit is rejected with an I/O
-event. Nonblocking streams let the workers stop when the view is dropped.
-A blocked system call on a generic stream needs the host or peer to
-unblock it.
+Input allows 256 waiting messages and 1 MiB total, including the message
+being written until it is flushed. `write_bytes` and `paste_text` return
+`true` when queued. Output closure can cancel a partially written message
+without a further error. A full queue returns `false` and emits
+`TerminalEvent::IoError`. Calls after output closure return `false`.
+Even refused input clears the selection and scrolls to the bottom.
+
+Nonblocking streams let the workers stop when the view is dropped.
+They retry `WouldBlock` after 8 ms. A blocked system call on a generic
+stream needs the host or peer to unblock it.
+
+The widget leaves OSC 52 clipboard writes to the host. Clipboard and
+primary-selection requests arrive as the same `ClipboardStore` event.
+An opted-in window callback can receive a stale request when a hidden
+view is shown again.
 
 ## Window tests
 
@@ -174,6 +198,16 @@ changes. Run only these tests.
 
 ```sh
 cargo test --locked --lib window_tests
+```
+
+Run the [recovery checks](tests/view_recovery.rs) separately. Five
+assertions currently fail on Reset, Clear, erase above the cursor,
+refused paste and partial writes at EOF. On Linux x86-64 an additional
+control observes the writer's drop behavior on a fresh PTY without
+starting a shell. These checks use no display or desktop clipboard.
+
+```sh
+cargo test --locked --test view_recovery -- --ignored
 ```
 
 ## Demo check
@@ -200,6 +234,9 @@ Run the two program outputs that once crashed the widget in the standalone
 demo on a private X11 display. The [check](scripts/demo-live-check.sh)
 needs Xvfb, xrandr, xdotool and ImageMagick. Its output folder must be new
 or empty and receives the demo's log and captures for each run.
+Success means a window appeared and the demo stayed alive through the
+shell's completion marker. Inspect `scrolled/scrolled.png` for `line 1`
+to confirm the scroll actually happened.
 
 ```sh
 out="$HOME/Projects/_agent-output/gpui-terminal/$(date +%F-%H%M)-demo" && \
@@ -235,6 +272,9 @@ python3 -B scripts/check-mutants.py
 
 Apply one list in a disposable copy under `bin/` and report which tests
 catch each change. This rebuilds the crate once per entry, so it is slow.
+The runner starts from `HEAD` and can miss staged edits, additions and
+deletions. Run one copy at a time. A new run removes the previous
+working directory, including logs saved with `--keep`.
 
 ```sh
 python3 -B scripts/run-mutants.py scripts/mutants/links.json
