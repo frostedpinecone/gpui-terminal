@@ -65,10 +65,16 @@ let terminal = cx.new(|cx| {
 });
 ```
 
-The [standalone demo](src/main.rs) quits on `TerminalEvent::Exit` or
-window close. It reports stream errors on standard error. Its
-[session](src/session.rs) stops and reaps the shell on shutdown, including
-if opening the window fails.
+The [standalone demo](src/main.rs) shows a warning when the input queue
+refuses a message. The next accepted keystroke or paste clears it.
+Stream failures and unconfirmed writes leave the warning visible until
+you close the window. The warning never includes your input. Detailed
+diagnostics go to standard error.
+
+The demo quits on clean output closure or window close. Its
+[session](src/session.rs) stops and reaps the shell on shutdown.
+If the shell or window fails to start, the demo reports the error and
+exits with a nonzero status.
 
 `TerminalEvent::Exit` means the output stream ended, including after a
 read error. An embedding host must track and reap its child separately.
@@ -204,6 +210,11 @@ Refused input preserves the selection and scroll position. A full queue
 or a failed writer returns `false` and emits `TerminalEvent::IoError`.
 Calls after `Exit` return `false` silently.
 
+Subscribe to [`TerminalIoStatus`](src/view.rs) on the view for warning
+changes. `InputRefused` lasts until a successful `write_bytes` (including
+keys and pastes) emits `Ready`. Protocol replies do not clear a warning.
+`Failed` persists for the rest of the session.
+
 If output closes with input still queued, partially written or awaiting
 flush, the view emits one `IoError` for that input before `Exit`. An
 earlier write error counts as that report. A read error is separate.
@@ -258,17 +269,21 @@ cargo test --locked --test view_recovery -- --ignored
 ## Demo check
 
 On Linux, run the [session tests](src/session_tests.rs) with a disposable
-PTY, `/bin/sh`, `/proc` and GPUI test windows. They also run by default.
+PTY, `/bin/sh`, `/proc` and GPUI test windows. They check the warning
+after an oversized paste, the next line received by the shell and a
+failed write. They also run by default.
 
 ```sh
 cargo test --locked --bin gpui-terminal
 ```
 
 Check the [built demo's lifecycle](scripts/check-demo-session.py) on
-private X11 displays. This covers natural exit, closing the window with
-a child that ignores hangup and a missing shell. It requires Python 3
-with python-xlib, Xvfb, `xvfb-run` with `-d` support, xauth, xdotool and
-timeout.
+private X11 displays. This covers natural exit, window close with a
+child that ignores hangup, a missing shell and a window creation error.
+The last case hides Vulkan and EGL drivers from the demo process using
+the Linux Vulkan loader and GLVND environment variables. The check
+requires Python 3 with python-xlib, Xvfb, `xvfb-run` with `-d` support,
+xauth, xdotool and timeout.
 
 ```sh
 cargo build --locked --bin gpui-terminal && \

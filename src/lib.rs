@@ -324,5 +324,5 @@ pub use render::TerminalRenderer;
 pub use terminal::TerminalState;
 pub use view::{
     BellCallback, ClipboardStoreCallback, ExitCallback, KeyHandler, ResizeCallback, ScrollState,
-    TerminalConfig, TerminalScroll, TerminalView, TitleCallback,
+    TerminalConfig, TerminalIoStatus, TerminalScroll, TerminalView, TitleCallback,
 };

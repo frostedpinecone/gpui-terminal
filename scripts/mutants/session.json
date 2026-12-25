@@ -1,5 +1,24 @@
 [
   {
+    "name": "demo-omits-the-warning",
+    "file": "src/main.rs",
+    "old": ".children(self.notice().map(|message| {",
+    "new": ".children(self.notice().filter(|_| false).map(|message| {",
+    "expect": [
+      "session::tests::a_refused_paste_stays_visible_until_the_next_accepted_key",
+      "session::tests::a_failed_write_stays_visible_when_input_is_closed"
+    ]
+  },
+  {
+    "name": "accepted-key-leaves-the-refusal-visible",
+    "file": "src/view.rs",
+    "old": "        self.set_io_status(TerminalIoStatus::Ready, cx);\n",
+    "new": "",
+    "expect": [
+      "session::tests::a_refused_paste_stays_visible_until_the_next_accepted_key"
+    ]
+  },
+  {
     "name": "unix-writer-submits-the-draft-on-drop",
     "file": "src/session.rs",
     "old": "            Box::new(writer)\n",

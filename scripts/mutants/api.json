@@ -29,8 +29,8 @@
   {
     "name": "refused-input-moves-the-view",
     "file": "src/view.rs",
-    "old": "        if !self.send(bytes.into(), cx) {\n            return false;\n        }\n        self.end_selection_drag();\n        self.state.with_term_mut(|term| {\n            term.selection = None;\n            term.scroll_display(Scroll::Bottom);\n        });\n        cx.notify();\n        true",
-    "new": "        self.state.with_term_mut(|term| {\n            term.selection = None;\n            term.scroll_display(Scroll::Bottom);\n        });\n        cx.notify();\n        self.send(bytes.into(), cx)",
+    "old": "        if !self.send(bytes.into(), cx) {\n            return false;\n        }\n        self.end_selection_drag();\n        self.state.with_term_mut(|term| {\n            term.selection = None;\n            term.scroll_display(Scroll::Bottom);\n        });",
+    "new": "        self.state.with_term_mut(|term| {\n            term.selection = None;\n            term.scroll_display(Scroll::Bottom);\n        });\n        if !self.send(bytes.into(), cx) {\n            return false;\n        }\n        self.end_selection_drag();",
     "expect": [
       "view::window_tests::a_full_queue_preserves_the_reading_position",
       "view::window_tests::written_and_pasted_text_goes_through_the_input_queue"
@@ -48,7 +48,7 @@
   {
     "name": "closed-writer-reports-the-size-limit",
     "file": "src/stream.rs",
-    "old": "        if self.sender.is_disconnected() {\n            return Err(\"Terminal input is closed\");\n        }\n",
+    "old": "        if self.sender.is_disconnected() {\n            return Err(InputError::Closed);\n        }\n",
     "new": "",
     "expect": [
       "view::window_tests::a_failed_write_is_reported_and_later_keys_are_refused"

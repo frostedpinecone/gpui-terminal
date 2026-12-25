@@ -54,7 +54,7 @@ use crate::input::keystroke_to_bytes;
 use crate::link::{self, LinkMatcher, TerminalLink};
 use crate::render::{TerminalRenderer, font_metrics, valid_padding};
 use crate::mouse;
-use crate::stream::{self, Output};
+use crate::stream::{self, InputError, Output};
 use crate::terminal::{TermDimensions, TerminalState, repair_grid};
 use alacritty_terminal::event::{Event, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -197,6 +197,21 @@ impl Default for TerminalConfig {
             colors: ColorPalette::default(),
         }
     }
+}
+
+/// Subscribe on a [`TerminalView`] for changes to its I/O warning, without
+/// inspecting input or parsing [`TerminalEvent::IoError`] diagnostics.
+/// A clean [`TerminalEvent::Exit`] does not change the warning.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerminalIoStatus {
+    /// Initial state. Emitted when [`TerminalView::write_bytes`] (including
+    /// keys and pastes) succeeds after a refusal. Delivery can still fail.
+    Ready,
+    /// The bounded queue refused input. No bytes from that message were queued.
+    InputRefused,
+    /// A stream failed or output closed with unconfirmed input. This persists
+    /// even if further input is refused.
+    Failed,
 }
 
 /// A step through the scrollback, for [`TerminalView::scroll_display`].
@@ -472,6 +487,7 @@ pub struct TerminalView {
 
     /// Writer for sending input to the terminal process
     input: Option<stream::Input>,
+    io_status: TerminalIoStatus,
     geometry: Rc<Cell<Option<Geometry>>>,
     mouse_reports: mouse::MouseReports,
     selecting: bool,
@@ -514,6 +530,7 @@ pub struct TerminalView {
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
+impl EventEmitter<TerminalIoStatus> for TerminalView {}
 impl EventEmitter<TerminalLink> for TerminalView {}
 
 impl TerminalView {
@@ -607,9 +624,13 @@ impl TerminalView {
                                 view.state.process_bytes(&bytes);
                                 view.drain_events(cx);
                             }
-                            Output::ReadError(error) => cx.emit(TerminalEvent::IoError(error)),
+                            Output::ReadError(error) => {
+                                view.set_io_status(TerminalIoStatus::Failed, cx);
+                                cx.emit(TerminalEvent::IoError(error));
+                            }
                             Output::WriteError(error) => {
                                 view.mouse_reports = mouse::MouseReports::default();
+                                view.set_io_status(TerminalIoStatus::Failed, cx);
                                 write_error_reported = true;
                                 cx.emit(TerminalEvent::IoError(error));
                             }
@@ -621,6 +642,7 @@ impl TerminalView {
                                 // behind Closed. Never wait for it on the UI thread.
                                 let pending = view.input.take().is_some_and(|input| input.has_pending());
                                 if pending && !write_error_reported {
+                                    view.set_io_status(TerminalIoStatus::Failed, cx);
                                     cx.emit(TerminalEvent::IoError(
                                         "Terminal output closed with unconfirmed input".into(),
                                     ));
@@ -650,6 +672,7 @@ impl TerminalView {
             focus_handle,
             focus_listeners: None,
             input: Some(input),
+            io_status: TerminalIoStatus::Ready,
             geometry: Rc::new(Cell::new(None)),
             mouse_reports: mouse::MouseReports::default(),
             selecting: false,
@@ -844,6 +867,13 @@ impl TerminalView {
         self
     }
 
+    fn set_io_status(&mut self, status: TerminalIoStatus, cx: &mut Context<Self>) {
+        if self.io_status != status && self.io_status != TerminalIoStatus::Failed {
+            self.io_status = status;
+            cx.emit(status);
+        }
+    }
+
     fn send(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) -> bool {
         // Mouse-up and blur remove buttons before sending, so their
         // reports can use the space reserved when the press was queued.
@@ -853,6 +883,11 @@ impl TerminalView {
     fn send_reserving_releases(&mut self, bytes: Vec<u8>, held: usize, cx: &mut Context<Self>) -> bool {
         let Some(input) = &mut self.input else { return false };
         if let Err(error) = input.send(bytes, held) {
+            let status = match error {
+                InputError::Closed => TerminalIoStatus::Failed,
+                InputError::ByteLimit | InputError::Full => TerminalIoStatus::InputRefused,
+            };
+            self.set_io_status(status, cx);
             cx.emit(TerminalEvent::IoError(error.into()));
             return false;
         }
@@ -1259,6 +1294,8 @@ impl TerminalView {
             term.selection = None;
             term.scroll_display(Scroll::Bottom);
         });
+        // Protocol replies and focus reports must not dismiss a refused paste.
+        self.set_io_status(TerminalIoStatus::Ready, cx);
         cx.notify();
         true
     }

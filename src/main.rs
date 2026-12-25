@@ -6,9 +6,9 @@
 use anyhow::Result;
 use gpui::{
     AppContext, Context, Edges, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, Styled, Window, div, px,
+    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
-use gpui_terminal::{ColorPalette, TerminalConfig, TerminalEvent, TerminalView};
+use gpui_terminal::{ColorPalette, TerminalConfig, TerminalEvent, TerminalIoStatus, TerminalView};
 use parking_lot::Mutex;
 use portable_pty::{CommandBuilder, PtySize};
 use std::cell::Cell;
@@ -19,6 +19,7 @@ mod session;
 /// Wrapper view that holds the terminal and handles font size shortcuts.
 struct TerminalApp {
     terminal: Entity<TerminalView>,
+    io_status: TerminalIoStatus,
 }
 
 impl TerminalApp {
@@ -33,14 +34,29 @@ impl TerminalApp {
                     }
                 })
         });
-        cx.subscribe(&terminal, |_, _, event: &TerminalEvent, cx| match event {
-            TerminalEvent::Exit => cx.quit(),
+        cx.subscribe(&terminal, |app, _, status: &TerminalIoStatus, cx| {
+            app.io_status = *status;
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&terminal, |app, _, event: &TerminalEvent, cx| match event {
+            // Read errors and unconfirmed writes can arrive in the same
+            // update as Exit. Keep the warning visible until window close.
+            TerminalEvent::Exit if app.io_status != TerminalIoStatus::Failed => cx.quit(),
             TerminalEvent::IoError(message) => eprintln!("Terminal I/O: {message}"),
             _ => {}
         })
         .detach();
         terminal.read(cx).focus_handle().clone().focus(window, cx);
-        Self { terminal }
+        Self { terminal, io_status: TerminalIoStatus::Ready }
+    }
+
+    fn notice(&self) -> Option<&'static str> {
+        match self.io_status {
+            TerminalIoStatus::Ready => None,
+            TerminalIoStatus::InputRefused => Some("Input refused. Wait for space or paste less at a time."),
+            TerminalIoStatus::Failed => Some("Terminal I/O failed. Some input may have been lost."),
+        }
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -73,8 +89,26 @@ impl Render for TerminalApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
+            .relative()
             .capture_key_down(cx.listener(Self::on_key_down))
             .child(self.terminal.clone())
+            // Overlay the warning so a refused paste cannot resize the PTY.
+            .children(self.notice().map(|message| {
+                div()
+                    .id("io-notice")
+                    .role(Role::Alert)
+                    .aria_label(message)
+                    .debug_selector(|| "io-notice".into())
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .max_w_full()
+                    .px_2()
+                    .py_1()
+                    .bg(rgb(0xc8c874))
+                    .text_color(rgb(0x161617))
+                    .child(message)
+            }))
     }
 }
 

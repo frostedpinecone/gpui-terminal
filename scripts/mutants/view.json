@@ -102,7 +102,7 @@
   {
     "name": "end-of-output-cancels-input-silently",
     "file": "src/view.rs",
-    "old": "                                let pending = view.input.take().is_some_and(|input| input.has_pending());\n                                if pending && !write_error_reported {\n                                    cx.emit(TerminalEvent::IoError(\n                                        \"Terminal output closed with unconfirmed input\".into(),\n                                    ));\n                                }",
+    "old": "                                let pending = view.input.take().is_some_and(|input| input.has_pending());\n                                if pending && !write_error_reported {\n                                    view.set_io_status(TerminalIoStatus::Failed, cx);\n                                    cx.emit(TerminalEvent::IoError(\n                                        \"Terminal output closed with unconfirmed input\".into(),\n                                    ));\n                                }",
     "new": "                                view.input = None;",
     "expect": [
       "exit_reports_incomplete_writes",

@@ -26,6 +26,23 @@ pub(crate) struct Input {
     pending: Arc<AtomicUsize>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum InputError {
+    Closed,
+    ByteLimit,
+    Full,
+}
+
+impl From<InputError> for String {
+    fn from(error: InputError) -> Self {
+        match error {
+            InputError::Closed => "Terminal input is closed",
+            InputError::ByteLimit => "Terminal input exceeds the 1 MiB queue limit",
+            InputError::Full => "Terminal input queue is full",
+        }.into()
+    }
+}
+
 impl Input {
     /// Accepted bytes stay reserved through partial writes and flush retries.
     pub fn has_pending(&self) -> bool {
@@ -35,25 +52,25 @@ impl Input {
     /// Leave room for the buttons still held after this message. Only
     /// actual input counts as pending at EOF. This is the sole sender, so
     /// the worker can only free space between the checks and try_send.
-    pub fn send(&mut self, bytes: Vec<u8>, held: usize) -> Result<(), &'static str> {
+    pub fn send(&mut self, bytes: Vec<u8>, held: usize) -> Result<(), InputError> {
         // A failed writer leaves its bytes pending for the EOF check.
         // Even if they fill the queue, waiting for space cannot help.
         if self.sender.is_disconnected() {
-            return Err("Terminal input is closed");
+            return Err(InputError::Closed);
         }
         let size = bytes.len();
         if self.pending.load(Relaxed) + size + held * RELEASE_BYTES > MAX_INPUT {
-            return Err("Terminal input exceeds the 1 MiB queue limit");
+            return Err(InputError::ByteLimit);
         }
         if held != 0 && self.sender.len() + held >= MAX_MESSAGES {
-            return Err("Terminal input queue is full");
+            return Err(InputError::Full);
         }
         self.pending.fetch_add(size, Relaxed);
         self.sender.try_send(bytes).map_err(|error| {
             self.pending.fetch_sub(size, Relaxed);
             match error {
-                flume::TrySendError::Full(_) => "Terminal input queue is full",
-                flume::TrySendError::Disconnected(_) => "Terminal input is closed",
+                flume::TrySendError::Full(_) => InputError::Full,
+                flume::TrySendError::Disconnected(_) => InputError::Closed,
             }
         })
     }
@@ -199,7 +216,7 @@ mod tests {
         // An oversized message must not count as pending input.
         assert_eq!(
             input.send(vec![b'x'; MAX_INPUT + 1], 0),
-            Err("Terminal input exceeds the 1 MiB queue limit"),
+            Err(InputError::ByteLimit),
         );
         assert_eq!(input.pending.load(Relaxed), 0);
 
@@ -213,7 +230,7 @@ mod tests {
         for _ in 0..256 {
             input.send(vec![b'B'; 1], 0).unwrap();
         }
-        assert_eq!(input.send(vec![b'C'; 4], 0), Err("Terminal input queue is full"));
+        assert_eq!(input.send(vec![b'C'; 4], 0), Err(InputError::Full));
         // Pending count must reflect only the 257 accepted 1-byte messages.
         assert_eq!(input.pending.load(Relaxed), 257);
 
