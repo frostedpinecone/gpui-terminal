@@ -109,6 +109,7 @@ is reported to the program.
 A drag that leaves the view goes on at the nearest cell, so a selection
 reaches the first and last column. Holding a selection drag above or below
 the view scrolls through the history, faster the further the pointer is.
+Clearing or replacing the selection ends the drag and stops scrolling.
 When the program tracks the mouse, losing focus releases its held buttons
 before the optional focus-out report.
 
@@ -193,10 +194,11 @@ for the program reserves one slot and 21 bytes for its release and
 possible focus-out. If both cannot fit, the view refuses the press.
 Reset and disconnection clear the reservations.
 
-`write_bytes` and `paste_text` return `true` when queued.
-A full queue or a failed writer returns `false` and
-emits `TerminalEvent::IoError`. Calls after `Exit` return `false` silently.
-Even refused input clears the selection and scrolls to the bottom.
+`write_bytes` and `paste_text` return `true` when queued. Like typing,
+accepted input clears the selection and scrolls to the bottom.
+Refused input preserves the selection and scroll position. A full queue
+or a failed writer returns `false` and emits `TerminalEvent::IoError`.
+Calls after `Exit` return `false` silently.
 
 If output closes with input still queued, partially written or awaiting
 flush, the view emits one `IoError` for that input before `Exit`. An
@@ -233,16 +235,16 @@ cargo test --locked --lib line_spacing_centers_glyphs_and_underlines -- --ignore
 ```
 
 The default [recovery checks](tests/view_recovery.rs) cover Reset during
-an interrupted escape sequence, partial writes, blocked writes and
-flushes, and errors racing output closure.
+an interrupted escape sequence, refused paste, partial writes, blocked
+writes and flushes, and errors racing output closure.
 Run just these checks without a display or desktop clipboard.
 
 ```sh
 cargo test --locked --test view_recovery
 ```
 
-Run the opt-in checks separately. Three assertions currently fail on
-Clear, erase above the cursor and refused paste. On Linux x86-64
+Run the opt-in checks separately. Two assertions currently fail on
+Clear with scroll margins and erase above the cursor. On Linux x86-64
 an additional control observes the writer's drop behavior on a fresh
 PTY without starting a shell.
 

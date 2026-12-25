@@ -36,6 +36,11 @@ impl Input {
     /// actual input counts as pending at EOF. This is the sole sender, so
     /// the worker can only free space between the checks and try_send.
     pub fn send(&mut self, bytes: Vec<u8>, held: usize) -> Result<(), &'static str> {
+        // A failed writer leaves its bytes pending for the EOF check.
+        // Even if they fill the queue, waiting for space cannot help.
+        if self.sender.is_disconnected() {
+            return Err("Terminal input is closed");
+        }
         let size = bytes.len();
         if self.pending.load(Relaxed) + size + held * RELEASE_BYTES > MAX_INPUT {
             return Err("Terminal input exceeds the 1 MiB queue limit");

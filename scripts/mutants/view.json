@@ -359,8 +359,8 @@
   {
     "name": "edge-scroll-leaves-the-selection-behind",
     "file": "src/view.rs",
-    "old": "            term.scroll_display(Scroll::Delta(lines));\n            point.line.0 -= term.grid().display_offset() as i32;\n            if let Some(selection) = &mut term.selection {\n                selection.update(point, side);\n            }\n",
-    "new": "            term.scroll_display(Scroll::Delta(lines));\n            let _ = (&mut point, side);\n",
+    "old": "            selection.update(point, side);\n            true\n",
+    "new": "            if lines == 0 { selection.update(point, side); }\n            true\n",
     "expect": [
       "view::window_tests::a_selection_drag_held_above_or_below_scrolls_until_it_ends"
     ]
@@ -368,8 +368,8 @@
   {
     "name": "release-leaves-the-view-scrolling",
     "file": "src/view.rs",
-    "old": "            self.selecting = false;\n            self.edge_scroll = None;\n        }\n        let press = self.link_press.take();",
-    "new": "            self.selecting = false;\n        }\n        let press = self.link_press.take();",
+    "old": "        if event.button == MouseButton::Left {\n            self.end_selection_drag();\n        }\n",
+    "new": "        if event.button == MouseButton::Left {\n            self.selecting = false;\n        }\n",
     "expect": [
       "view::window_tests::a_selection_drag_held_above_or_below_scrolls_until_it_ends"
     ]
@@ -377,10 +377,19 @@
   {
     "name": "blur-leaves-the-view-scrolling",
     "file": "src/view.rs",
-    "old": "            self.selecting = false;\n            self.edge_scroll = None;\n            self.link_press = None;\n        }\n        let bytes = focus_change(",
-    "new": "            self.selecting = false;\n            self.link_press = None;\n        }\n        let bytes = focus_change(",
+    "old": "        if !focused {\n            self.end_selection_drag();\n        }\n",
+    "new": "        if !focused {\n            self.selecting = false;\n            self.link_press = None;\n        }\n",
     "expect": [
       "view::window_tests::a_selection_drag_held_above_or_below_scrolls_until_it_ends"
+    ]
+  },
+  {
+    "name": "edge-scroll-after-erasing-the-selection",
+    "file": "src/view.rs",
+    "old": "            if lines != 0 && term.selection.is_some() {",
+    "new": "            if lines != 0 {",
+    "expect": [
+      "view::window_tests::clearing_or_replacing_a_selection_stops_the_drag"
     ]
   }
 ]

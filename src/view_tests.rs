@@ -612,21 +612,25 @@ fn the_end_of_output_shows_buffered_text_and_reports_the_exit(cx: &mut TestAppCo
 
 #[gpui::test]
 fn a_failed_write_is_reported_and_later_keys_are_refused(cx: &mut TestAppContext) {
-    let fixture = open(cx);
+    let mut fixture = open(cx);
     fixture.focus_terminal(cx);
     fixture.keys(cx, "a");
     fixture.wait_for_typed(cx, b"a");
+    fixture.wait_for_flush(cx);
     assert!(fixture.events.borrow().is_empty());
 
+    // A failed write stays pending until EOF, even if it used the whole budget.
     fixture.typed.broken.store(true, Ordering::Relaxed);
-    fixture.keys(cx, "b");
+    assert!(fixture.terminal.update(cx, |view, cx| view.write_bytes(vec![b'b'; 1024 * 1024], cx)));
     wait(cx, "the write error", |_| !fixture.events.borrow().is_empty());
-    assert_eq!(*fixture.events.borrow(), ["error: Terminal write: pipe closed"]);
-    // The worker has stopped. A key pressed once it is gone is refused at once.
-    wait(cx, "input to close", |cx| {
-        fixture.keys(cx, "c");
-        fixture.events.borrow().last().unwrap() == "error: Terminal input is closed"
-    });
+    let failed = "error: Terminal write: pipe closed";
+    let closed = "error: Terminal input is closed";
+    assert_eq!(*fixture.events.borrow(), [failed]);
+    fixture.keys(cx, "c");
+    assert_eq!(*fixture.events.borrow(), [failed, closed]);
+    fixture.print = None;
+    wait(cx, "exit", |_| fixture.events.borrow().iter().any(|e| e == "exit"));
+    assert_eq!(*fixture.events.borrow(), [failed, closed, "exit"]);
     assert_eq!(fixture.typed(), b"a");
 }
 
@@ -1014,12 +1018,59 @@ fn written_and_pasted_text_goes_through_the_input_queue(cx: &mut TestAppContext)
     fixture.wait_for_flush(cx);
     fixture.print = None;
     wait(cx, "the exit event", |_| fixture.events.borrow().iter().any(|e| e == "exit"));
-    // After the output ended, nothing is queued and nothing more is reported.
-    assert!(!fixture.terminal.update(cx, |view, cx| view.write_bytes("q", cx)));
-    assert!(!fixture.terminal.update(cx, |view, cx| view.paste_text("q", cx)));
+    // The user can still read and select history after the output ends.
+    fixture.terminal.update(cx, |view, cx| {
+        view.scroll_display(TerminalScroll::Lines(2), cx);
+        view.select_all(cx);
+        let selected = view.selected_text().unwrap();
+        assert_eq!(view.scroll_state().offset, 2);
+        assert!(!view.write_bytes("q", cx));
+        assert!(!view.paste_text("q", cx));
+        assert_eq!(view.scroll_state().offset, 2);
+        assert_eq!(view.selected_text(), Some(selected));
+    });
     cx.run_until_parked();
     assert_eq!(fixture.typed(), typed);
     assert_eq!(*fixture.events.borrow(), ["error: Terminal input exceeds the 1 MiB queue limit", "exit"]);
+}
+
+#[gpui::test]
+fn a_full_queue_preserves_the_reading_position(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    fixture.focus_terminal(cx);
+    let rows = fixture.state(cx).rows;
+    fixture.print(&"line\r\n".repeat(rows + 5));
+    wait(cx, "some history", |cx| fixture.state(cx).history >= 5);
+
+    let gate = fixture.typed.pause_flush();
+    fixture.keys(cx, "a");
+    fixture.wait_for_typed(cx, b"a");
+    fixture.terminal.update(cx, |view, cx| {
+        for _ in 0..256 {
+            assert!(view.write_bytes("x", cx));
+        }
+    });
+    let mut mouse = fixture.mouse(cx);
+    mouse.simulate_mouse_down(fixture.cell(cx, 1.2, 3.5), MouseButton::Left, Modifiers::none());
+    mouse.simulate_mouse_move(fixture.cell(cx, 1.2, -0.3), MouseButton::Left, Modifiers::none());
+    tick(cx, 1);
+    fixture.terminal.update(cx, |view, cx| {
+        let selected = view.selected_text().unwrap();
+        assert_eq!(view.scroll_state().offset, 1);
+        assert!(!view.write_bytes("y", cx));
+        assert_eq!(view.scroll_state().offset, 1);
+        assert_eq!(view.selected_text(), Some(selected));
+    });
+    assert_eq!(*fixture.events.borrow(), ["error: Terminal input queue is full"]);
+    tick(cx, 1);
+    assert_eq!(fixture.state(cx).offset, 2, "a refusal must leave the drag active");
+
+    gate.send(()).unwrap();
+    fixture.wait_for_flush(cx);
+    fixture.keys(cx, "z");
+    fixture.wait_for_typed(cx, format!("a{}z", "x".repeat(256)).as_bytes());
+    assert_eq!(fixture.state(cx).offset, 0);
+    assert_eq!(fixture.terminal.read_with(cx, |view, _| view.selected_text()), None);
 }
 
 #[gpui::test]
@@ -1332,6 +1383,73 @@ fn a_drag_continues_beyond_the_sides_of_the_view(cx: &mut TestAppContext) {
     fixture.wait_for_typed(cx, format!("\x1b[<0;3;1M\x1b[<32;{columns};1M\x1b[<0;{columns};1mz").as_bytes());
 }
 
+fn tick(cx: &mut TestAppContext, times: usize) {
+    for _ in 0..times {
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn clearing_or_replacing_a_selection_stops_the_drag(cx: &mut TestAppContext) {
+    #[derive(Debug)]
+    enum Action { Type, ClearSelection, SelectAll, Clear, Erase }
+
+    for action in [Action::Type, Action::ClearSelection, Action::SelectAll, Action::Clear, Action::Erase] {
+        let fixture = open(cx);
+        fixture.focus_terminal(cx);
+        let rows = fixture.state(cx).rows;
+        let lines = "line\r\n".repeat(rows + 8);
+        fixture.print(&lines);
+        wait(cx, "history", |cx| fixture.state(cx).history >= 8);
+        let selected = |cx: &TestAppContext| fixture.terminal.read_with(cx, |view, _| view.selected_text());
+        let anchor = fixture.cell(cx, 1.2, 3.5);
+        let above = fixture.cell(cx, 1.2, -0.3);
+        let mut mouse = fixture.mouse(cx);
+        mouse.simulate_mouse_down(anchor, MouseButton::Left, Modifiers::none());
+        mouse.simulate_mouse_move(above, MouseButton::Left, Modifiers::none());
+        tick(cx, 1);
+        assert_eq!(fixture.state(cx).offset, 1);
+        assert!(selected(cx).is_some());
+
+        match action {
+            Action::Type => {
+                fixture.keys(cx, "a");
+                fixture.wait_for_typed(cx, b"a");
+                assert_eq!(fixture.state(cx).offset, 0);
+            }
+            Action::ClearSelection => fixture.terminal.update(cx, |view, cx| view.clear_selection(cx)),
+            Action::SelectAll => fixture.terminal.update(cx, |view, cx| view.select_all(cx)),
+            Action::Clear => {
+                fixture.terminal.update(cx, |view, cx| view.clear(cx));
+                assert_eq!(fixture.state(cx).history, 0);
+                fixture.print(&lines);
+                wait(cx, "new history", |cx| fixture.state(cx).history >= 8);
+            }
+            Action::Erase => {
+                fixture.print("\x1b[2J\x07");
+                wait(cx, "erase", |_| fixture.events.borrow().iter().any(|e| e == "bell"));
+            }
+        }
+        let offset = fixture.state(cx).offset;
+        assert!(offset < fixture.state(cx).history, "room to scroll after {action:?}");
+        let after = selected(cx);
+        assert_eq!(after.is_some(), matches!(action, Action::SelectAll));
+        if !matches!(action, Action::Erase) {
+            fixture.terminal.read_with(cx, |view, _| {
+                assert!(!view.selecting && view.edge_scroll.is_none(), "active drag after {action:?}");
+            });
+        }
+        tick(cx, 3);
+        assert_eq!(fixture.state(cx).offset, offset, "timer after {action:?}");
+        // Moving the still-held button must not restart the old drag.
+        mouse.simulate_mouse_move(fixture.cell(cx, 2.2, -0.5), MouseButton::Left, Modifiers::none());
+        tick(cx, 3);
+        assert_eq!(fixture.state(cx).offset, offset, "motion after {action:?}");
+        assert_eq!(selected(cx), after, "selection after {action:?}");
+    }
+}
+
 #[gpui::test]
 fn a_selection_drag_held_above_or_below_scrolls_until_it_ends(cx: &mut TestAppContext) {
     let fixture = open(cx);
@@ -1343,12 +1461,6 @@ fn a_selection_drag_held_above_or_below_scrolls_until_it_ends(cx: &mut TestAppCo
     wait(cx, "the output", |cx| fixture.state(cx).history == history);
     let selected = |cx: &mut TestAppContext| fixture.terminal.read_with(cx, |view, _| view.selected_text());
     let offset = |cx: &mut TestAppContext| fixture.state(cx).offset;
-    let tick = |cx: &mut TestAppContext, times: usize| {
-        for _ in 0..times {
-            cx.executor().advance_clock(Duration::from_millis(50));
-            cx.run_until_parked();
-        }
-    };
     let (anchor, above, far_above, below) = (
         fixture.cell(cx, 1.2, 3.5),
         fixture.cell(cx, 1.2, -0.3),

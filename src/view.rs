@@ -921,9 +921,7 @@ impl TerminalView {
 
     fn on_focus_change(&mut self, focused: bool, cx: &mut Context<Self>) {
         if !focused {
-            self.selecting = false;
-            self.edge_scroll = None;
-            self.link_press = None;
+            self.end_selection_drag();
         }
         let bytes = focus_change(focused, self.state.mode(), &mut self.mouse_reports);
         if !bytes.is_empty() {
@@ -982,6 +980,7 @@ impl TerminalView {
                 self.mouse_reports.pressed(event.button, point);
             }
         } else if event.button == MouseButton::Left {
+            self.end_selection_drag();
             if event.click_count == 1 && event.modifiers == Modifiers::control() {
                 self.link_press = self.link_at(event.position, point).map(|link| (point, side, link));
             }
@@ -1015,12 +1014,17 @@ impl TerminalView {
         clicked.resolve(self.link_matcher.as_ref())
     }
 
+    fn end_selection_drag(&mut self) {
+        self.selecting = false;
+        self.edge_scroll = None;
+        self.link_press = None;
+    }
+
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.button == MouseButton::Left {
-            self.selecting = false;
-            self.edge_scroll = None;
-        }
         let press = self.link_press.take();
+        if event.button == MouseButton::Left {
+            self.end_selection_drag();
+        }
         let hit = self.hit(event.position);
         let mode = self.state.mode();
         if let Some((start, edge, link)) = press
@@ -1047,7 +1051,7 @@ impl TerminalView {
     // Moves over the view come from its element. Moves beyond it come from
     // the window and only continue a drag that began here, at the nearest cell.
     fn pointer_moved(&mut self, event: &MouseMoveEvent, inside: bool, cx: &mut Context<Self>) {
-        let Some((mut point, side)) = self.hit(event.position) else { return };
+        let Some((point, side)) = self.hit(event.position) else { return };
         let mode = self.state.mode();
         if let Some((start, edge, _)) = &self.link_press
             && ((point, side) != (*start, *edge) || mode.intersects(TermMode::MOUSE_MODE))
@@ -1057,20 +1061,17 @@ impl TerminalView {
         // A selection the view started keeps its drag, whatever the mode
         // and whether Shift is still held, and none of it is reported.
         if self.selecting && event.pressed_button == Some(MouseButton::Left) {
-            self.state.with_term_mut(|term| {
-                point.line.0 -= term.grid().display_offset() as i32;
-                if let Some(selection) = &mut term.selection {
-                    selection.update(point, side);
-                }
-            });
+            if !self.extend_selection(point, side, 0) {
+                return;
+            }
             self.drag_pointer = event.position;
             if self.edge_scroll_lines() == 0 {
                 // Over the grid a tick would scroll nothing. Dropping the
                 // timer here only saves its wake-ups.
                 self.edge_scroll = None;
             } else if self.edge_scroll.is_none() {
-                // The timer runs for as long as this handle is kept: until
-                // the pointer is back over the grid, the release or a blur.
+                // Dropping the handle ends the timer when the pointer
+                // returns to the grid or the selection drag ends.
                 self.edge_scroll = Some(cx.spawn(async move |this, cx| {
                     loop {
                         cx.background_executor().timer(EDGE_SCROLL_TICK).await;
@@ -1112,16 +1113,27 @@ impl TerminalView {
     // Scrolls one step and moves the selection's end to the row that came
     // into view.
     fn edge_scroll_tick(&mut self, cx: &mut Context<Self>) {
-        let lines = self.edge_scroll_lines();
-        let Some((mut point, side)) = self.hit(self.drag_pointer) else { return };
-        self.state.with_term_mut(|term| {
-            term.scroll_display(Scroll::Delta(lines));
-            point.line.0 -= term.grid().display_offset() as i32;
-            if let Some(selection) = &mut term.selection {
-                selection.update(point, side);
+        let Some((point, side)) = self.hit(self.drag_pointer) else { return };
+        if self.extend_selection(point, side, self.edge_scroll_lines()) {
+            cx.notify();
+        }
+    }
+
+    fn extend_selection(&mut self, mut point: GridPoint, side: Side, lines: i32) -> bool {
+        let extended = self.state.with_term_mut(|term| {
+            // Output or a resize can remove the selection between ticks.
+            if lines != 0 && term.selection.is_some() {
+                term.scroll_display(Scroll::Delta(lines));
             }
+            point.line.0 -= term.grid().display_offset() as i32;
+            let Some(selection) = &mut term.selection else { return false };
+            selection.update(point, side);
+            true
         });
-        cx.notify();
+        if !extended {
+            self.end_selection_drag();
+        }
+        extended
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1227,23 +1239,28 @@ impl TerminalView {
 
     /// Send bytes to the program as if they were typed.
     ///
-    /// The bytes go through the same bounded queue as the keyboard, in order
-    /// with it. Like typing, this clears the selection and returns the view
-    /// to the live screen. A full or disconnected queue returns `false` and
-    /// emits [`TerminalEvent::IoError`]. After [`TerminalEvent::Exit`] calls
-    /// return `false` silently.
+    /// Bytes share the keyboard's bounded queue. Accepted input ends any
+    /// selection drag, clears the selection and returns to the live screen.
+    /// Refused input leaves the selection and scroll position unchanged.
+    /// A full or disconnected queue returns `false` and emits
+    /// [`TerminalEvent::IoError`]. After [`TerminalEvent::Exit`] calls return
+    /// `false` silently.
     ///
     /// `true` means the queue accepted the bytes. The writer can still fail.
     /// If output closes before all input is flushed, the view reports the
     /// write failure or unconfirmed input once before [`TerminalEvent::Exit`].
     /// Some bytes may already have reached the program. Avoid blind retries.
     pub fn write_bytes(&mut self, bytes: impl Into<Vec<u8>>, cx: &mut Context<Self>) -> bool {
+        if !self.send(bytes.into(), cx) {
+            return false;
+        }
+        self.end_selection_drag();
         self.state.with_term_mut(|term| {
             term.selection = None;
             term.scroll_display(Scroll::Bottom);
         });
         cx.notify();
-        self.send(bytes.into(), cx)
+        true
     }
 
     /// Paste text as Ctrl+Shift+V does.
@@ -1274,6 +1291,7 @@ impl TerminalView {
     /// Select everything from the oldest line of history to the last line
     /// that has text. An empty terminal has no selection afterwards.
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.end_selection_drag();
         self.state.with_term_mut(|term| {
             let last = (term.topmost_line().0..=term.bottommost_line().0)
                 .rev()
@@ -1291,6 +1309,7 @@ impl TerminalView {
 
     /// Remove the selection.
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.end_selection_drag();
         self.state.with_term_mut(|term| term.selection = None);
         cx.notify();
     }
@@ -1301,6 +1320,7 @@ impl TerminalView {
     /// Modes stay as the program set them; see [`reset`](Self::reset). While
     /// a program uses the alternate screen, only the selection is cleared.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.end_selection_drag();
         self.state.with_term_mut(|term| {
             term.selection = None;
             if term.mode().contains(TermMode::ALT_SCREEN) {
@@ -1328,9 +1348,7 @@ impl TerminalView {
         self.state.reset();
         self.mouse_reports = mouse::MouseReports::default();
         self.scroll_remainder = 0.;
-        self.selecting = false;
-        self.edge_scroll = None;
-        self.link_press = None;
+        self.end_selection_drag();
         self.drain_events(cx);
         cx.notify();
     }

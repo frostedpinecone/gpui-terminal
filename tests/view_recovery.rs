@@ -94,7 +94,6 @@ fn erase_above_includes_the_first_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "a refused paste currently clears the selection and scrolls to the bottom"]
 fn refused_paste_keeps_the_reading_position(cx: &mut TestAppContext) {
     let (view, output) = open(cx, io::sink());
     let original = screen(cx, &view, &output, "first\r\n2\r\n3\r\n4\r\nlast\x07");
